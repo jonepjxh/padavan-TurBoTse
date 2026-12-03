@@ -1,88 +1,130 @@
-#!/bin/bash
-LOCKFILE="/tmp/lock"
-while  [ "1" = "1" ]
-do
-if [ -f ${LOCKFILE} ]
-  then
-    sleep 1
-  else
-    touch ${LOCKFILE}
-    break
-fi
+#!/bin/sh
+#
+# PPPoE 多拨分流脚本（补丁版）
+#   1. 每次执行先清理本脚本生成的 ip rule（固定优先级 200..240），不再重复堆积
+#   2. 策略路由表用 ip route replace，重拨换 IP 后不会失效
+#   3. 新增 IPv6 分流（默认关闭，nvram pppoemwan_ipv6=1 开启）
+#
+
+LOCKFILE="/tmp/mwan_rule.lock"
+while [ -f ${LOCKFILE} ]; do sleep 1; done
+touch ${LOCKFILE}
+
+PPP_NUM="$(nvram get pppoe_num)"
+[ -z "$PPP_NUM" ] && PPP_NUM=1
+
+lanip=$(ifconfig br0 2>/dev/null | grep 'inet addr' | awk '{print $2}' | tr -d 'addr:')
+[ -z "$lanip" ] && lanip="192.168.8.1"
+
+logger -t "MWAN" "rebuild rules, dial=$PPP_NUM"
+
+# ---------- 1. 清理旧的 ip rule（固定优先级段，幂等） ----------
+for p in $(seq 199 240); do
+	ip rule del prio "$p" 2>/dev/null
+done
+
+# ---------- 2. 清理旧的 iptables 规则 ----------
+mangle_flush() {
+	iptables-save -t mangle 2>/dev/null | grep -E "$1" | sed 's/^-A/iptables -t mangle -D/' > /tmp/.mwan.flush
+	while read -r line; do eval "$line" 2>/dev/null; done < /tmp/.mwan.flush
+	rm -f /tmp/.mwan.flush
+}
+nat_flush() {
+	iptables-save -t nat 2>/dev/null | grep -E "$1" | sed 's/^-A/iptables -t nat -D/' > /tmp/.mwan.flush
+	while read -r line; do eval "$line" 2>/dev/null; done < /tmp/.mwan.flush
+	rm -f /tmp/.mwan.flush
+}
+mangle_flush 'ctstate NEW.*CONNMARK --set-mark 2[0-9a-f]'
+mangle_flush 'connmark.*MARK --set-mark 2[0-9a-f]'
+nat_flush 'FULLCONENAT'
+
+# ---------- 3. 拨号数变少时清理多余的表 ----------
+for i in $(seq 1 16); do
+	if [ "$i" -gt "$PPP_NUM" ]; then
+		ip route flush table 2${i}0 2>/dev/null
+		ip -6 route flush table 2${i}0 2>/dev/null
+	fi
 done
 
 last=1
-
-logger -t "MWAN" "flush the rules"
-PPP_NUM="$(nvram get pppoe_num)"
 CMD="ip route replace default"
-lanip=$(ifconfig br0|grep inet|awk '{print $2}'|tr -d "addr:")
-flush_iptables() {
-		ipt="iptables -t $1"
-		DAT=$(iptables-save -t $1)
-		TAG="$2"
-		eval $(echo "$DAT" | grep "$TAG" | sed -e 's/^-A/$ipt -D/' -e 's/$/;/')
-		
-	}
 
-flush_iptables mangle ctstate
-flush_iptables mangle br0
-flush_iptables nat ppp
-
-for i in $(seq 1 $PPP_NUM)
-do
-let count=$i-1
-ppp_ip=$(ifconfig ppp"$count" | grep "inet addr" | cut -d":" -f3 | cut -d" " -f1)
-
-if echo $ppp_ip | grep -E "^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$" >/dev/null; then
-
-iptables -t mangle -A PREROUTING -s "$lanip"/24 -m conntrack --ctstate NEW -m statistic --mode nth --every $PPP_NUM --packet "$count" -j CONNMARK --set-mark 2"$i"
-let last=$i
-fi
+# ---------- 4. 按连接轮转打标（IPv4） ----------
+for i in $(seq 1 $PPP_NUM); do
+	count=$((i-1))
+	ppp_ip=$(ifconfig ppp$count 2>/dev/null | grep 'inet addr' | cut -d: -f3 | cut -d' ' -f1)
+	if echo "$ppp_ip" | grep -Eq '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$'; then
+		iptables -t mangle -A PREROUTING -s "$lanip"/24 -m conntrack --ctstate NEW \
+			-m statistic --mode nth --every $PPP_NUM --packet "$count" -j CONNMARK --set-mark 2$i
+		last=$i
+	fi
 done
 
-webrule="$(nvram get pppoemwan_443 )"
-if [ "$webrule" -ne 0 ]; then
-iptables -t mangle -A PREROUTING -p tcp --dport 443 -m conntrack --ctstate NEW -j CONNMARK --set-mark 2"$last"
-iptables -t mangle -A PREROUTING -p udp --dport 443 -m conntrack --ctstate NEW -j CONNMARK --set-mark 2"$last"
+# 443 端口强制走最后一条（可选）
+if [ "$(nvram get pppoemwan_443)" != "0" ]; then
+	iptables -t mangle -A PREROUTING -p tcp --dport 443 -m conntrack --ctstate NEW -j CONNMARK --set-mark 2$last
+	iptables -t mangle -A PREROUTING -p udp --dport 443 -m conntrack --ctstate NEW -j CONNMARK --set-mark 2$last
 fi
 
-rulesenable="$(nvram get pppoemwan_rules_x )"
-if [ "$rulesenable" -ne 0 ]; then
+# 固定分流规则（可选）
+rulesenable="$(nvram get pppoemwan_rules_x)"
 num="$(nvram get pppoemwan_staticnum_x)"
-if [ "$num" -ne 0 ]; then
-logger -t "mwan" "开始设置分流"
-for i in $(seq 1 $num)
-do
-        let j=$i-1
-        ipname="pppoemwan_ip_x"$j""
-        interfacename="pppoemwan_interface_x"$j""
-        ip="$(nvram get "$ipname")"
-	interface="$(nvram get "$interfacename")"
-iptables -t mangle -A PREROUTING  -s "$ip"/32 -m conntrack --ctstate NEW -j CONNMARK --set-mark 2"$interface"
-done
-fi
+if [ "$rulesenable" != "0" ] && [ -n "$num" ] && [ "$num" != "0" ]; then
+	j=0
+	while [ "$j" -lt "$num" ]; do
+		ip="$(nvram get pppoemwan_ip_x$j)"
+		ifc="$(nvram get pppoemwan_interface_x$j)"
+		if [ -n "$ip" ] && [ -n "$ifc" ]; then
+			iptables -t mangle -A PREROUTING -s "$ip"/32 -m conntrack --ctstate NEW -j CONNMARK --set-mark 2$ifc
+		fi
+		j=$((j+1))
+	done
 fi
 
-for i in $(seq 1 $PPP_NUM)
-do
-let count=$i-1
-ppp_ip=$(ifconfig ppp"$count" | grep "inet addr" | cut -d":" -f3 | cut -d" " -f1)
-
-if echo $ppp_ip | grep -E "^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$" >/dev/null; then
-
-iptables -t mangle -A PREROUTING -i br0 -m connmark --mark 2"$i" -j MARK --set-mark 2"$i"
-iptables -t nat -A POSTROUTING -o ppp"$count" -s "$lanip"/24  -j FULLCONENAT 
-iptables -t nat -A PREROUTING  -i ppp"$count" -j FULLCONENAT
-ip rule add fwmark 2"$i" table 2"$i"0
-ip route add default via $ppp_ip dev ppp"$count" table 2"$i"0
-pppindex=" ppp"$count" "
-CMD=' '$CMD' nexthop via '$ppp_ip' dev '$pppindex' weight 1 '
-fi
+# ---------- 5. connmark 复制到 mark + 独立路由表 + NAT ----------
+for i in $(seq 1 $PPP_NUM); do
+	count=$((i-1))
+	ppp_ip=$(ifconfig ppp$count 2>/dev/null | grep 'inet addr' | cut -d: -f3 | cut -d' ' -f1)
+	if echo "$ppp_ip" | grep -Eq '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$'; then
+		iptables -t mangle -A PREROUTING -i br0 -m connmark --mark 2$i -j MARK --set-mark 2$i
+		iptables -t nat -A POSTROUTING -o ppp$count -s "$lanip"/24 -j FULLCONENAT
+		iptables -t nat -A PREROUTING -i ppp$count -j FULLCONENAT
+		ip rule add fwmark 2$i table 2${i}0 prio $((200+i))
+		ip route replace default via $ppp_ip dev ppp$count table 2${i}0
+		CMD="$CMD nexthop via $ppp_ip dev ppp$count weight 1"
+	fi
 done
 
-
-
-${CMD}
+$CMD
 ip route flush cache
-rm -rf ${LOCKFILE}
+
+# ---------- 6. IPv6 分流（默认关闭） ----------
+if [ "$(nvram get pppoemwan_ipv6)" = "1" ]; then
+	ok=1
+	for i in $(seq 1 $PPP_NUM); do
+		count=$((i-1))
+		ifconfig ppp$count 2>/dev/null | grep 'inet6 addr:' | grep -v 'fe80' | grep -q 'Scope:Global' || ok=0
+	done
+	if [ "$ok" = "1" ]; then
+		for p in $(seq 199 240); do
+			ip -6 rule del prio "$p" 2>/dev/null
+		done
+		ip6tables-save -t mangle 2>/dev/null | grep -E 'ctstate NEW.*CONNMARK --set-mark 2[0-9a-f]' | sed 's/^-A/ip6tables -t mangle -D/' > /tmp/.mwan.flush
+		while read -r line; do eval "$line" 2>/dev/null; done < /tmp/.mwan.flush
+		ip6tables-save -t mangle 2>/dev/null | grep -E 'connmark.*MARK --set-mark 2[0-9a-f]' | sed 's/^-A/ip6tables -t mangle -D/' > /tmp/.mwan.flush
+		while read -r line; do eval "$line" 2>/dev/null; done < /tmp/.mwan.flush
+		rm -f /tmp/.mwan.flush
+		for i in $(seq 1 $PPP_NUM); do
+			count=$((i-1))
+			ip6tables -t mangle -A PREROUTING -i br0 -m conntrack --ctstate NEW \
+				-m statistic --mode nth --every $PPP_NUM --packet "$count" -j CONNMARK --set-mark 2$i
+			ip6tables -t mangle -A PREROUTING -i br0 -m connmark --mark 2$i -j MARK --set-mark 2$i
+			ip -6 rule add fwmark 2$i table 2${i}0 prio $((200+i))
+			ip -6 route replace default dev ppp$count table 2${i}0
+		done
+		ip -6 route flush cache 2>/dev/null
+		logger -t "MWAN" "IPv6 dispatch enabled"
+	fi
+fi
+
+rm -f ${LOCKFILE}

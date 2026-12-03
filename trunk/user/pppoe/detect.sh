@@ -6,9 +6,18 @@
 #   3. 新增 IPv6 分流（默认关闭，nvram pppoemwan_ipv6=1 开启）
 #
 
-LOCKFILE="/tmp/mwan_rule.lock"
-while [ -f ${LOCKFILE} ]; do sleep 1; done
-touch ${LOCKFILE}
+LOCKDIR="/tmp/mwan_rule.lock"
+# mkdir 是原子操作，避免旧版"-f 判断 + touch"的并发竞态（开机时会被并发调用 9 次）
+tries=0
+while ! mkdir ${LOCKDIR} 2>/dev/null; do
+	tries=$((tries+1))
+	if [ $tries -ge 20 ]; then
+		# 残留锁（上次异常退出）超过 20 秒则强制释放
+		rmdir ${LOCKDIR} 2>/dev/null
+	fi
+	[ $tries -ge 40 ] && break
+	sleep 1
+done
 
 PPP_NUM="$(nvram get pppoe_num)"
 [ -z "$PPP_NUM" ] && PPP_NUM=1
@@ -19,8 +28,11 @@ lanip=$(ifconfig br0 2>/dev/null | grep 'inet addr' | awk '{print $2}' | tr -d '
 logger -t "MWAN" "rebuild rules, dial=$PPP_NUM"
 
 # ---------- 1. 清理旧的 ip rule（固定优先级段，幂等） ----------
-for p in $(seq 199 240); do
-	ip rule del prio "$p" 2>/dev/null
+# 同一优先级可能残留多条，必须删干净（ip rule del 每次只删一条）
+p=199
+while [ $p -le 240 ]; do
+	while ip rule del prio "$p" 2>/dev/null; do :; done
+	p=$((p+1))
 done
 
 # ---------- 2. 清理旧的 iptables 规则 ----------
@@ -89,6 +101,7 @@ for i in $(seq 1 $PPP_NUM); do
 		iptables -t mangle -A PREROUTING -i br0 -m connmark --mark 2$i -j MARK --set-mark 2$i
 		iptables -t nat -A POSTROUTING -o ppp$count -s "$lanip"/24 -j FULLCONENAT
 		iptables -t nat -A PREROUTING -i ppp$count -j FULLCONENAT
+		ip rule del prio $((200+i)) 2>/dev/null
 		ip rule add fwmark 2$i table 2${i}0 prio $((200+i))
 		ip route replace default via $ppp_ip dev ppp$count table 2${i}0
 		CMD="$CMD nexthop via $ppp_ip dev ppp$count weight 1"
@@ -106,9 +119,11 @@ if [ "$(nvram get pppoemwan_ipv6)" = "1" ]; then
 		ifconfig ppp$count 2>/dev/null | grep 'inet6 addr:' | grep -v 'fe80' | grep -q 'Scope:Global' || ok=0
 	done
 	if [ "$ok" = "1" ]; then
-		for p in $(seq 199 240); do
-			ip -6 rule del prio "$p" 2>/dev/null
-		done
+		p=199
+			while [ $p -le 240 ]; do
+				while ip -6 rule del prio "$p" 2>/dev/null; do :; done
+				p=$((p+1))
+			done
 		ip6tables-save -t mangle 2>/dev/null | grep -E 'CONNMARK --set-xmark 0x1[0-9a-f]' | sed 's/^-A/ip6tables -t mangle -D/' > /tmp/.mwan.flush
 		while read -r line; do eval "$line" 2>/dev/null; done < /tmp/.mwan.flush
 		ip6tables-save -t mangle 2>/dev/null | grep -E 'connmark --mark 0x1[0-9a-f].*MARK --set-xmark 0x1[0-9a-f]' | sed 's/^-A/ip6tables -t mangle -D/' > /tmp/.mwan.flush
@@ -119,6 +134,7 @@ if [ "$(nvram get pppoemwan_ipv6)" = "1" ]; then
 			ip6tables -t mangle -A PREROUTING -i br0 -m conntrack --ctstate NEW \
 				-m statistic --mode nth --every $PPP_NUM --packet "$count" -j CONNMARK --set-mark 2$i
 			ip6tables -t mangle -A PREROUTING -i br0 -m connmark --mark 2$i -j MARK --set-mark 2$i
+			ip -6 rule del prio $((200+i)) 2>/dev/null
 			ip -6 rule add fwmark 2$i table 2${i}0 prio $((200+i))
 			ip -6 route replace default dev ppp$count table 2${i}0
 		done
@@ -127,4 +143,4 @@ if [ "$(nvram get pppoemwan_ipv6)" = "1" ]; then
 	fi
 fi
 
-rm -f ${LOCKFILE}
+rmdir ${LOCKDIR} 2>/dev/null

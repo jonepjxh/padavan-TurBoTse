@@ -34,8 +34,8 @@ nat_flush() {
 	while read -r line; do eval "$line" 2>/dev/null; done < /tmp/.mwan.flush
 	rm -f /tmp/.mwan.flush
 }
-mangle_flush 'CONNMARK --set-mark 0x1[0-9a-f]'
-mangle_flush 'connmark --mark 0x1[0-9a-f].*MARK --set-mark 0x1[0-9a-f]'
+mangle_flush 'CONNMARK --set-xmark 0x1[0-9a-f]'
+mangle_flush 'connmark --mark 0x1[0-9a-f].*MARK --set-xmark 0x1[0-9a-f]'
 nat_flush 'FULLCONENAT'
 
 # ---------- 3. 拨号数变少时清理多余的表 ----------
@@ -109,9 +109,9 @@ if [ "$(nvram get pppoemwan_ipv6)" = "1" ]; then
 		for p in $(seq 199 240); do
 			ip -6 rule del prio "$p" 2>/dev/null
 		done
-		ip6tables-save -t mangle 2>/dev/null | grep -E 'CONNMARK --set-mark 0x1[0-9a-f]' | sed 's/^-A/ip6tables -t mangle -D/' > /tmp/.mwan.flush
+		ip6tables-save -t mangle 2>/dev/null | grep -E 'CONNMARK --set-xmark 0x1[0-9a-f]' | sed 's/^-A/ip6tables -t mangle -D/' > /tmp/.mwan.flush
 		while read -r line; do eval "$line" 2>/dev/null; done < /tmp/.mwan.flush
-		ip6tables-save -t mangle 2>/dev/null | grep -E 'connmark --mark 0x1[0-9a-f].*MARK --set-mark 0x1[0-9a-f]' | sed 's/^-A/ip6tables -t mangle -D/' > /tmp/.mwan.flush
+		ip6tables-save -t mangle 2>/dev/null | grep -E 'connmark --mark 0x1[0-9a-f].*MARK --set-xmark 0x1[0-9a-f]' | sed 's/^-A/ip6tables -t mangle -D/' > /tmp/.mwan.flush
 		while read -r line; do eval "$line" 2>/dev/null; done < /tmp/.mwan.flush
 		rm -f /tmp/.mwan.flush
 		for i in $(seq 1 $PPP_NUM); do

@@ -620,7 +620,10 @@ write_smb_conf_header(void)
 	fprintf(fp, "log file = %s\n", "/var/log/samba.log");
 	fprintf(fp, "log level = 0\n");
 	fprintf(fp, "max log size = 5\n");
-	fprintf(fp, "socket options = TCP_NODELAY SO_KEEPALIVE\n");
+	fprintf(fp, "socket options = TCP_NODELAY SO_KEEPALIVE SO_SNDBUF=262144 SO_RCVBUF=262144\n");
+	/* 大块读写 + 大 socket 缓冲：Samba 3.6 默认 16KB read size 在 MT7621/USB 盘上只有 ~5MB/s，调到 64KB 可翻倍 */
+	fprintf(fp, "read size = %d\n", 65536);
+	fprintf(fp, "max xmit = %d\n", 65535);
 	fprintf(fp, "unix charset = UTF8\n");
 	fprintf(fp, "display charset = UTF8\n");
 	fprintf(fp, "bind interfaces only = %s\n", "yes");

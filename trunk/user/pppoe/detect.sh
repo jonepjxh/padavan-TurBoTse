@@ -59,7 +59,8 @@ for i in $(seq 1 16); do
 done
 
 last=1
-CMD="ip route replace default"
+MAIN_DEV=""
+MAIN_GW=""
 
 # ---------- 4. 按连接轮转打标（IPv4） ----------
 for i in $(seq 1 $PPP_NUM); do
@@ -104,11 +105,20 @@ for i in $(seq 1 $PPP_NUM); do
 		ip rule del prio $((200+i)) 2>/dev/null
 		ip rule add fwmark 2$i table 2${i}0 prio $((200+i))
 		ip route replace default via $ppp_ip dev ppp$count table 2${i}0
-		CMD="$CMD nexthop via $ppp_ip dev ppp$count weight 1"
+		# 主路由表只保留一条单线路默认路由：multipath 默认路由会让路由器本机
+		# 发起的 TCP 被分散到不同拨号线（源 IP/回程不一致）导致全部超时，
+		# detect_internet 探测失败 -> 后台地球图标打 X、WAN LED 红灯。
+		if [ -z "$MAIN_DEV" ]; then
+			MAIN_DEV="ppp$count"
+			MAIN_GW="$ppp_ip"
+		fi
 	fi
 done
 
-$CMD
+if [ -n "$MAIN_DEV" ]; then
+	ip route replace default via "$MAIN_GW" dev "$MAIN_DEV" 2>/dev/null \
+		|| ip route replace default dev "$MAIN_DEV" 2>/dev/null
+fi
 ip route flush cache
 
 # ---------- 6. IPv6 分流（默认关闭） ----------

@@ -1,0 +1,95 @@
+name: Build B70 base + PluginCenter (Padavan-build 配置)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-b70-pconly.yml'
+      - 'pc-overlay.tar.gz'
+      - 'pc_patch.py'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+    - name: Checkout overlay repo
+      uses: actions/checkout@v4
+
+    - name: Init environment
+      run: |
+        sudo apt-get update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get -y install unzip libtool-bin curl cmake gperf gawk flex bison nano xxd fakeroot \
+          cpio git python3-docutils gettext automake autopoint texinfo build-essential help2man \
+          pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev libncurses5-dev libltdl-dev wget bc rsync libssl-dev
+
+    - name: Clone only-wl source and toolchain
+      run: |
+        git clone --depth=1 https://github.com/only-wl/padavan-4.4.git /opt/rt-n56u
+        cd /opt/rt-n56u/toolchain-mipsel
+        sh dl_toolchain.sh
+
+    - name: Apply plugin-center overlay only
+      run: |
+        tar -xzf pc-overlay.tar.gz -C /opt/rt-n56u
+        cd /opt/rt-n56u
+        chmod +x trunk/user/scripts/pluginctl
+        python3 "$GITHUB_WORKSPACE/pc_patch.py"
+        echo "--- 自检：只动了插件中心相关 ---"
+        grep -c 'plugin_center' trunk/user/httpd/web_ex.c
+        grep -n 'CONFIG_FIRMWARE_ENABLE_IPV6' trunk/configs/templates/HC5962.config || echo "IPv6 开关保持基线状态"
+        grep -n 'socket options' trunk/user/rc/services_ex.c
+        grep -n 'label = "power"' trunk/linux-4.4.x/arch/mips/boot/dts/ralink/hc5962.dts
+        grep -n 'label = "wan"' trunk/linux-4.4.x/arch/mips/boot/dts/ralink/hc5962.dts
+
+    - name: Configure HC5962 (Padavan-build 插件组合, 不超频)
+      run: |
+        cd /opt/rt-n56u/trunk
+        cp -f configs/templates/HC5962.config .config
+        sed -i 's/CONFIG_FIRMWARE_INCLUDE_OPENSSL_EXE=n/CONFIG_FIRMWARE_INCLUDE_OPENSSL_EXE=y/g' .config
+        sed -i 's/CONFIG_FIRMWARE_INCLUDE_DNSFORWARDER=y/CONFIG_FIRMWARE_INCLUDE_DNSFORWARDER=n/g' .config
+        sed -i 's/CONFIG_FIRMWARE_INCLUDE_MENTOHUST=y/CONFIG_FIRMWARE_INCLUDE_MENTOHUST=n/g' .config
+        sed -i 's/CONFIG_FIRMWARE_INCLUDE_SCUTCLIENT=y/CONFIG_FIRMWARE_INCLUDE_SCUTCLIENT=n/g' .config
+        sed -i 's/CONFIG_FIRMWARE_INCLUDE_SRELAY=y/CONFIG_FIRMWARE_INCLUDE_SRELAY=n/g' .config
+        sed -i 's/CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS=y/CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS=n/g' .config
+        echo "CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS=y" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_XRAY=y" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_V2RAY=y" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_TROJAN=y" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_SSOBFS=y" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_ADBYBY=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_SMARTDNS=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_ADGUARDHOME=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_ZEROTIER=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_ALIDDNS=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_DDNSTO=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_WIREGUARD=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_ALDRIVER=y" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_MENTOHUST=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_SQM=y" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_OC=n" >> .config
+        echo 'CONFIG_FIRMWARE_MT7621_OC="0x312"' >> .config
+        grep -E 'CONFIG_FIRMWARE_INCLUDE_(XRAY|V2RAY|TROJAN|SHADOWSOCKS|SQM|OC|ALDRIVER)' .config
+
+    - name: Build firmware
+      run: |
+        cd /opt/rt-n56u/trunk
+        sudo ./clear_tree
+        sudo ./build_firmware_modify HC5962 0
+        ls -l images/ || true
+
+    - name: Verify payload
+      run: |
+        cd /opt/rt-n56u/trunk
+        ls -l romfs/www/Advanced_plugincenter.asp romfs/www/Advanced_plugincat.asp romfs/www/Advanced_plugincfg.asp
+        ls -l romfs/usr/bin/pluginctl
+        test -x romfs/usr/bin/pluginctl
+        ls -l romfs/lib/ld-musl-mipsel.so.1
+        grep -n 'menu5_40' romfs/www/dict/CN.dict
+        grep -q '^CONFIG_MT7621_OC=y' linux-4.4.x/.config && echo "注意：仍开了超频" || echo "OK 未超频（基线 880MHz）"
+
+    - name: Upload firmware
+      uses: actions/upload-artifact@v4
+      with:
+        name: B70-base-pconly
+        path: /opt/rt-n56u/trunk/images/*.trx
+        if-no-files-found: error

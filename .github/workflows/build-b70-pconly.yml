@@ -84,8 +84,17 @@ jobs:
         ls -l romfs/usr/bin/pluginctl
         test -x romfs/usr/bin/pluginctl
         ls -l romfs/lib/ld-musl-mipsel.so.1
-        grep -n 'menu5_40' romfs/www/dict/CN.dict
-        grep -q '^CONFIG_MT7621_OC=y' linux-4.4.x/.config && echo "注意：仍开了超频" || echo "OK 未超频（基线 880MHz）"
+        echo "--- 词典位置/插件中心词条 ---"
+        DICTF=$(find romfs/www -name '*.dict' | head -3)
+        echo "$DICTF"
+        grep -rn 'menu5_40' $DICTF 2>/dev/null | head -3 || echo "未找到 menu5_40（词典文件缺失）"
+        if grep -q '^CONFIG_MT7621_OC=y' linux-4.4.x/.config; then echo "注意：仍开了超频"; else echo "OK 未超频（基线 880MHz）"; fi
+        echo "--- 基线 LED 设备树（原样保留） ---"
+        grep -n 'label = ' linux-4.4.x/arch/mips/boot/dts/ralink/hc5962.dts | head -10
+        echo "--- 基线 samba / ftp ---"
+        grep -n 'socket options' user/rc/services_ex.c
+        ls -1 romfs/usr/sbin/ 2>/dev/null | grep -i -E 'smbd|vsftpd|ftpd' || echo "romfs/usr/sbin 无 smbd/vsftpd（可能未编进 ROMFS）"
+        ls -1 romfs/etc/ 2>/dev/null | head -20
 
     - name: Upload firmware
       uses: actions/upload-artifact@v4

@@ -54,8 +54,9 @@ jobs:
           sed -i 's/^CONFIG_FIRMWARE_INCLUDE_NFSC=n/CONFIG_FIRMWARE_INCLUDE_NFSC=y/' trunk/configs/templates/B70.config
           grep -nE 'NFSD=|NFSC=' trunk/configs/templates/B70.config
           # nfs-utils 的 configure 用 CPPFLAGS+TIRPC_CFLAGS 检查 rpc/rpc.h；把 stage 的 tirpc 头显式喂给它
-          sed -i 's|^\tknfsd_cv_bsd_signals=no \\|\tknfsd_cv_bsd_signals=no ac_cv_header_rpc_rpc_h=yes CPPFLAGS="-I$(STAGEDIR)/include/tirpc -I$(STAGEDIR)/include" \\|' trunk/user/nfs-utils/Makefile
+          sed -i 's|^\tknfsd_cv_bsd_signals=no \\|\tknfsd_cv_bsd_signals=no ac_cv_header_rpc_rpc_h=yes CPPFLAGS="-I/opt/rt-n56u/trunk/stage/include/tirpc -I/opt/rt-n56u/trunk/stage/include" \\|' trunk/user/nfs-utils/Makefile
           sed -n '/knfsd_cv_bsd_signals/,+3p' trunk/user/nfs-utils/Makefile
+          ls -l /opt/rt-n56u/trunk/stage/include/tirpc/rpc/rpc.h 2>/dev/null || echo 'WARN: stage tirpc 头尚未生成（libs 阶段前正常）'
           # 仓库里有 libtirpc 包却没编进 libs 列表，导致 nfs-utils --enable-tirpc 找不到 tirpc 头
           if ! grep -q 'libtirpc' trunk/libs/Makefile; then
             awk '{print} /dir_y[[:space:]]*\+= libz/{print "dir_y\t\t\t\t\t\t+= libtirpc"}' trunk/libs/Makefile > /tmp/lm

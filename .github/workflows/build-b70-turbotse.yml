@@ -52,6 +52,14 @@ jobs:
           echo '${{ inputs.plugins }}' | jq -r 'to_entries[] | "CONFIG_FIRMWARE_INCLUDE_\(.key|ascii_upcase)=\(.value)"' >> trunk/configs/templates/B70.config
           tail -12 trunk/configs/templates/B70.config
 
+      - name: Pre-seed dead upstream sources
+        run: |
+          cd /opt/rt-n56u
+          mkdir -p trunk/download
+          # udns 官方站已下线；Debian 镜像同源同哈希
+          curl -fL --retry 3 https://deb.debian.org/debian/pool/main/u/udns/udns_0.6.orig.tar.gz -o trunk/download/udns-0.6.tar.gz
+          echo "696a2d0d518da985d975a65e11d166f3f57cdbd1d42376a0b85307f49601c6e8  trunk/download/udns-0.6.tar.gz" | sha256sum -c
+
       - name: Build
         run: |
           cd /opt/rt-n56u

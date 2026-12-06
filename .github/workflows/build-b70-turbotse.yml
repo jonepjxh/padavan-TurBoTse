@@ -27,6 +27,11 @@ jobs:
           git clone --depth 1 https://github.com/TurBoTse/padavan.git /opt/rt-n56u
           cd /opt/rt-n56u && git log -1 --format='%H %cd' --date=iso
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+
       - name: Install deps
         run: |
           sudo apt-get update

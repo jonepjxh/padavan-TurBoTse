@@ -49,6 +49,10 @@ jobs:
           chmod +x trunk/custom/scripts/*.sh || true
           bash trunk/custom/scripts/setip.sh "$LANIP" trunk/user/shared/src/defaults.h trunk/user/www/dict/CN.dict
           bash trunk/custom/scripts/setaccount.sh "$SIGNACCOUNT" "$SIGNPASSWORD" trunk/user/shared/src/defaults.h
+          # 交叉工具链 sysroot 无 SunRPC 头，nfs-utils 无法 configure：关掉 NFS 服务（不影响 SMB/FTP）
+          sed -i 's/^CONFIG_FIRMWARE_INCLUDE_NFSD=y/CONFIG_FIRMWARE_INCLUDE_NFSD=n/' trunk/configs/templates/B70.config
+          sed -i 's/^CONFIG_FIRMWARE_INCLUDE_NFSC=y/CONFIG_FIRMWARE_INCLUDE_NFSC=n/' trunk/configs/templates/B70.config
+          grep -nE 'NFSD=|NFSC=' trunk/configs/templates/B70.config
           echo '${{ inputs.plugins }}' | jq -r 'to_entries[] | "CONFIG_FIRMWARE_INCLUDE_\(.key|ascii_upcase)=\(.value)"' >> trunk/configs/templates/B70.config
           tail -12 trunk/configs/templates/B70.config
 

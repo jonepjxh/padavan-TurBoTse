@@ -263,6 +263,38 @@ sub1(WEBEX,
      label="web_ex.c: SystemCmd 落盘执行（绕开 512 字节）")
 
 # =====================================================================
+# 三点五、旧固件配置迁移（只改 defaults.c 不够：已有的 nvram 键不会被覆盖）
+# =====================================================================
+RC = "trunk/user/rc/src/rc.c"
+MIGRATE = """
+\t/* owl: 一次性迁移旧固件遗留的联网检测配置（否则地球图标恒为 X、白灯不亮） */
+\tif (nvram_get("owl_migrate_20261206") == NULL) {
+\t\tint mi;
+\t\tchar mk[16];
+
+\t\tnvram_set("di_poll_mode", "1");
+\t\tnvram_set("di_addr0", "223.5.5.5");
+\t\tnvram_set("di_port0", "443");
+\t\tnvram_set("di_addr1", "223.6.6.6");
+\t\tnvram_set("di_port1", "443");
+\t\tfor (mi = 2; mi < 6; mi++) {
+\t\t\tsnprintf(mk, sizeof(mk), "di_addr%d", mi);
+\t\t\tnvram_unset(mk);
+\t\t\tsnprintf(mk, sizeof(mk), "di_port%d", mi);
+\t\t\tnvram_unset(mk);
+\t\t}
+\t\tnvram_set("front_led_wan", "3");
+\t\tnvram_unset("led_front_t");
+\t\tnvram_set("owl_migrate_20261206", "1");
+\t\tnvram_need_commit = 1;
+\t}
+"""
+sub1(RC,
+     "\tnvram_need_commit = nvram_restore_defaults();",
+     "\tnvram_need_commit = nvram_restore_defaults();\n" + MIGRATE,
+     label="rc.c: 旧配置一次性迁移")
+
+# =====================================================================
 # 四、中文词条
 # =====================================================================
 DICT = "trunk/user/www/dict/CN.dict"

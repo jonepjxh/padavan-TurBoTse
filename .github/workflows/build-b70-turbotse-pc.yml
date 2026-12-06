@@ -73,7 +73,20 @@ jobs:
           io.open(p, 'w', encoding='utf-8').write(s)
           print('SMB CONF PATCH OK')
           PY
-          grep -n -A2 'server string = %s' trunk/user/rc/src/services_ex.c | head -6          echo '${{ inputs.plugins }}' | jq -r 'to_entries[] | "CONFIG_FIRMWARE_INCLUDE_\(.key|ascii_upcase)=\(.value)"' >> trunk/configs/templates/B70.config
+          grep -n -A2 'server string = %s' trunk/user/rc/src/services_ex.c | head -6
+          python3 - <<'PY'
+          import io
+          p = 'trunk/user/ntfs-3g/Makefile'
+          s = io.open(p, encoding='utf-8').read()
+          a = '\t( cd $(SRC_NAME) ; \\\n\t./configure \\'
+          assert s.count(a) == 1, 'anchor count %d' % s.count(a)
+          b = '\t( cd $(SRC_NAME) ; \\\n\t( ./autogen.sh || autoreconf -fi ) ; \\\n\t./configure \\'
+          s = s.replace(a, b, 1)
+          io.open(p, 'w', encoding='utf-8').write(s)
+          print('NTFS3G AUTOGEN PATCH OK')
+          PY
+          sed -n '28,36p' trunk/user/ntfs-3g/Makefile
+          echo '${{ inputs.plugins }}' | jq -r 'to_entries[] | "CONFIG_FIRMWARE_INCLUDE_\(.key|ascii_upcase)=\(.value)"' >> trunk/configs/templates/B70.config
           tail -12 trunk/configs/templates/B70.config
 
       - name: Pre-seed dead upstream sources

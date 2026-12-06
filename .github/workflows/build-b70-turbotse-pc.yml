@@ -1,0 +1,140 @@
+name: Build B70 (TurBoTse) + LED fix + PluginCenter
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugins:
+        description: 'Plugin JSON'
+        required: false
+        default: '{"shadowsocks":"y","v2ray":"n","xray":"y","trojan":"y","ssobfs":"y","smartdns":"n","vlmcsd":"n","ttyd":"y","iperf3":"n"}'
+
+env:
+  TOOLCHAIN: mipsel-linux-musl
+  FIRMWARE_AUTHOR: TurBoTse
+  LANIP: 192.168.8.1
+  SIGNACCOUNT: admin
+  SIGNPASSWORD: '159357'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout builder
+        uses: actions/checkout@v4
+
+      - name: Clone upstream padavan
+        run: |
+          git clone --depth 1 https://github.com/TurBoTse/padavan.git /opt/rt-n56u
+          cd /opt/rt-n56u && git log -1 --format='%H %cd' --date=iso
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bison flex gperf help2man libtool-bin texinfo python3-docutils autopoint gettext ccache autoconf automake liblzma-dev libltdl-dev liblzo2-dev libtirpc-dev zlib1g-dev libssl-dev libgmp-dev jq
+          sudo mkdir -p /usr/include/rpc
+          sudo cp -a /usr/include/tirpc/rpc/. /usr/include/rpc/ 2>/dev/null || true
+          echo "BUILD_DATE=$(TZ='Asia/Shanghai' date +%Y%m%d)" >> $GITHUB_ENV
+
+      - name: Apply customization
+        run: |
+          cd /opt/rt-n56u
+          chmod +x trunk/custom/scripts/*.sh || true
+          bash trunk/custom/scripts/setip.sh "$LANIP" trunk/user/shared/src/defaults.h trunk/user/www/dict/CN.dict
+          bash trunk/custom/scripts/setaccount.sh "$SIGNACCOUNT" "$SIGNPASSWORD" trunk/user/shared/src/defaults.h
+          sed -i 's/^CONFIG_FIRMWARE_INCLUDE_NFSD=n/CONFIG_FIRMWARE_INCLUDE_NFSD=y/' trunk/configs/templates/B70.config
+          sed -i 's/^CONFIG_FIRMWARE_INCLUDE_NFSC=n/CONFIG_FIRMWARE_INCLUDE_NFSC=y/' trunk/configs/templates/B70.config
+          grep -nE 'NFSD=|NFSC=' trunk/configs/templates/B70.config
+          sed -i 's|^\tknfsd_cv_bsd_signals=no \\|\tknfsd_cv_bsd_signals=no ac_cv_header_rpc_rpc_h=yes CPPFLAGS="-I/opt/rt-n56u/trunk/stage/include/tirpc -I/opt/rt-n56u/trunk/stage/include" TIRPC_CFLAGS="-I/opt/rt-n56u/trunk/stage/include/tirpc" TIRPC_LIBS="-L/opt/rt-n56u/trunk/stage/lib -ltirpc" \\|' trunk/user/nfs-utils/Makefile
+          sed -n '/knfsd_cv_bsd_signals/,+3p' trunk/user/nfs-utils/Makefile
+          if ! grep -q 'libtirpc' trunk/libs/Makefile; then
+            awk '{print} /dir_y[[:space:]]*\+= libz/{print "dir_y\t\t\t\t\t\t+= libtirpc"}' trunk/libs/Makefile > /tmp/lm
+            mv /tmp/lm trunk/libs/Makefile
+          fi
+          grep -n 'libtirpc' trunk/libs/Makefile | head -3
+          mkdir -p dl trunk/download
+          [ -f dl/libtirpc-1.3.6.tar.bz2 ] || curl -fL --retry 3 https://downloads.sourceforge.net/libtirpc/libtirpc-1.3.6.tar.bz2 -o dl/libtirpc-1.3.6.tar.bz2
+          cp -f dl/libtirpc-1.3.6.tar.bz2 trunk/download/ 2>/dev/null || true
+          echo "bbd26a8f0df5690a62a47f6aa30f797f3ef8d02560d1bc449a83066b5a1d3508  dl/libtirpc-1.3.6.tar.bz2" | sha256sum -c
+          echo '${{ inputs.plugins }}' | jq -r 'to_entries[] | "CONFIG_FIRMWARE_INCLUDE_\(.key|ascii_upcase)=\(.value)"' >> trunk/configs/templates/B70.config
+          tail -12 trunk/configs/templates/B70.config
+
+      - name: Pre-seed dead upstream sources
+        run: |
+          cd /opt/rt-n56u
+          mkdir -p trunk/download
+          curl -fL --retry 3 https://deb.debian.org/debian/pool/main/u/udns/udns_0.6.orig.tar.gz -o trunk/download/udns-0.6.tar.gz
+          echo "696a2d0d518da985d975a65e11d166f3f57cdbd1d42376a0b85307f49601c6e8  trunk/download/udns-0.6.tar.gz" | sha256sum -c
+
+      - name: Prep toolchain SunRPC headers
+        run: |
+          cd /opt/rt-n56u
+          if [ ! -d toolchain/mipsel-linux-musl/bin ]; then
+            mkdir -p toolchain/mipsel-linux-musl
+            curl -fL --retry 3 "${TOOLCHAIN_URL:-https://github.com/TurBoTse/padavan/releases/download/toolchain/mipsel-linux-musl.tar.xz}" | tar -xJ -C toolchain/mipsel-linux-musl
+          fi
+          SR=$(ls -d toolchain/mipsel-linux-musl/*/sysroot 2>/dev/null | head -1)
+          echo "sysroot=$SR"
+          tar xjf dl/libtirpc-1.3.6.tar.bz2 -C /tmp
+          mkdir -p "$SR/usr/include/rpc"
+          cp -a /tmp/libtirpc-1.3.6/tirpc/rpc/. "$SR/usr/include/rpc/"
+          ls -l "$SR/usr/include/rpc/rpc.h"
+
+      - name: Apply LED fix + PluginCenter patch
+        run: |
+          cd /opt/rt-n56u
+          tar -xzf "$GITHUB_WORKSPACE/turbo-pc-overlay.tar.gz" -C /opt/rt-n56u
+          chmod +x trunk/user/scripts/files/usr/bin/pluginctl
+          python3 "$GITHUB_WORKSPACE/pc_turbo_patch.py"
+          echo "--- 自检 ---"
+          grep -n 'label = ' trunk/linux-4.4.x/arch/mips/boot/dts/ralink/b70.dts | head -8
+          grep -n 'plugin_center.o' trunk/user/httpd/src/Makefile
+          grep -n 'plugin_web_path' trunk/user/httpd/src/httpd.c | head -3
+          ls -l trunk/user/www/n56u_ribbon_fixed/Advanced_plugincenter.asp
+          grep -n 'front_led_pwr' trunk/user/shared/src/defaults.c
+
+      - name: Build
+        run: |
+          cd /opt/rt-n56u
+          echo "TOOLCHAIN_URL=https://github.com/TurBoTse/padavan/releases/download/toolchain/${TOOLCHAIN}.tar.xz" >> $GITHUB_ENV
+          make B70 TOOLCHAIN=${TOOLCHAIN} 2>&1 | tee /tmp/build.log | tail -200
+
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          cd /opt/rt-n56u
+          grep -nE 'error:|\*\*\*' /tmp/build.log | tail -40 || true
+          echo '--- httpd 编译段 ---'
+          grep -n -B5 -A25 'plugin_center.c' /tmp/build.log | tail -120 || true
+
+      - name: Collect
+        if: always()
+        run: |
+          cd /opt/rt-n56u
+          mkdir -p out
+          ls -l trunk/images/ || true
+          for f in trunk/images/*.trx; do cp -v "$f" "out/B70-turbotse-pc-${BUILD_DATE}.trx"; done
+          md5sum out/*.trx 2>/dev/null || true
+          echo "--- LED ---"
+          grep -n 'label = ' trunk/linux-4.4.x/arch/mips/boot/dts/ralink/b70.dts | head -12 || true
+          grep -n 'front_led_pwr' trunk/user/shared/src/defaults.c || true
+          echo "--- PluginCenter ---"
+          ls -l trunk/romfs/www/Advanced_plugin*.asp 2>/dev/null || true
+          ls -l trunk/romfs/usr/bin/pluginctl 2>/dev/null || true
+          strings trunk/romfs/usr/sbin/httpd 2>/dev/null | grep -c 'plugin/' || true
+          echo "--- SMB/FTP/NFS ---"
+          grep -E 'SMBD=|FTPD=|SFTP=|NFSD=|NFSC=' trunk/.config || true
+          ls -l trunk/romfs/sbin/rpc.nfsd trunk/romfs/sbin/rpc.mountd trunk/romfs/sbin/exportfs 2>/dev/null || true
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: B70-turbotse-pc
+          path: |
+            /opt/rt-n56u/out/*.trx
+            /tmp/build.log

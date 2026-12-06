@@ -53,6 +53,9 @@ jobs:
           sed -i 's/^CONFIG_FIRMWARE_INCLUDE_NFSD=n/CONFIG_FIRMWARE_INCLUDE_NFSD=y/' trunk/configs/templates/B70.config
           sed -i 's/^CONFIG_FIRMWARE_INCLUDE_NFSC=n/CONFIG_FIRMWARE_INCLUDE_NFSC=y/' trunk/configs/templates/B70.config
           grep -nE 'NFSD=|NFSC=' trunk/configs/templates/B70.config
+          # nfs-utils 的 configure 用 CPPFLAGS+TIRPC_CFLAGS 检查 rpc/rpc.h；把 stage 的 tirpc 头显式喂给它
+          sed -i 's|^\tknfsd_cv_bsd_signals=no \\|\tknfsd_cv_bsd_signals=no ac_cv_header_rpc_rpc_h=yes CPPFLAGS="-I$(STAGEDIR)/include/tirpc -I$(STAGEDIR)/include" \\|' trunk/user/nfs-utils/Makefile
+          sed -n '/knfsd_cv_bsd_signals/,+3p' trunk/user/nfs-utils/Makefile
           # 仓库里有 libtirpc 包却没编进 libs 列表，导致 nfs-utils --enable-tirpc 找不到 tirpc 头
           if ! grep -q 'libtirpc' trunk/libs/Makefile; then
             awk '{print} /dir_y[[:space:]]*\+= libz/{print "dir_y\t\t\t\t\t\t+= libtirpc"}' trunk/libs/Makefile > /tmp/lm
@@ -93,6 +96,16 @@ jobs:
           cd /opt/rt-n56u
           echo "TOOLCHAIN_URL=https://github.com/TurBoTse/padavan/releases/download/toolchain/${TOOLCHAIN}.tar.xz" >> $GITHUB_ENV
           make B70 TOOLCHAIN=${TOOLCHAIN} 2>&1 | tee /tmp/build.log | tail -200
+
+      - name: Dump configure log on failure
+        if: failure()
+        run: |
+          cd /opt/rt-n56u
+          for f in trunk/user/nfs-utils/nfs-utils-2.6.1/config.log; do
+            echo "===== $f ====="
+            [ -f "$f" ] && grep -n -A25 'rpc/rpc.h' "$f" | tail -60 || echo 'no config.log'
+          done
+          grep -nE 'error:' /tmp/build.log | tail -20 || true
 
       - name: Collect
         if: always()

@@ -1,0 +1,72 @@
+name: Build B70 (TurBoTse/padavan)
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugins:
+        description: 'Plugin JSON'
+        required: false
+        default: '{"shadowsocks":"y","v2ray":"n","xray":"y","trojan":"y","ssobfs":"y","smartdns":"n","vlmcsd":"n","ttyd":"y","iperf3":"n"}'
+
+env:
+  TOOLCHAIN: mipsel-linux-musl
+  FIRMWARE_AUTHOR: TurBoTse
+  LANIP: 192.168.8.1
+  SIGNACCOUNT: admin
+  SIGNPASSWORD: '159357'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout builder
+        uses: actions/checkout@v4
+
+      - name: Clone upstream padavan
+        run: |
+          git clone --depth 1 https://github.com/TurBoTse/padavan.git /opt/rt-n56u
+          cd /opt/rt-n56u && git log -1 --format='%H %cd' --date=iso
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bison flex gperf help2man libtool-bin texinfo python3-docutils autopoint gettext ccache autoconf automake liblzma-dev libltdl-dev liblzo2-dev jq
+          echo "BUILD_DATE=$(TZ='Asia/Shanghai' date +%Y%m%d)" >> $GITHUB_ENV
+
+      - name: Apply customization
+        run: |
+          cd /opt/rt-n56u
+          chmod +x trunk/custom/scripts/*.sh || true
+          bash trunk/custom/scripts/setip.sh "$LANIP" trunk/user/shared/src/defaults.h trunk/user/www/dict/CN.dict
+          bash trunk/custom/scripts/setaccount.sh "$SIGNACCOUNT" "$SIGNPASSWORD" trunk/user/shared/src/defaults.h
+          echo '${{ inputs.plugins }}' | jq -r 'to_entries[] | "CONFIG_FIRMWARE_INCLUDE_\(.key|ascii_upcase)=\(.value)"' >> trunk/configs/templates/B70.config
+          tail -12 trunk/configs/templates/B70.config
+
+      - name: Build
+        run: |
+          cd /opt/rt-n56u
+          echo "TOOLCHAIN_URL=https://github.com/TurBoTse/padavan/releases/download/toolchain/${TOOLCHAIN}.tar.xz" >> $GITHUB_ENV
+          make B70 TOOLCHAIN=${TOOLCHAIN} 2>&1 | tee /tmp/build.log | tail -200
+
+      - name: Collect
+        if: always()
+        run: |
+          cd /opt/rt-n56u
+          mkdir -p out
+          ls -l trunk/images/ || true
+          for f in trunk/images/*.trx; do cp -v "$f" "out/B70-turbotse-musl-${BUILD_DATE}.trx"; done
+          md5sum out/*.trx 2>/dev/null || true
+          echo "--- LED/SMB/FTP 证据 ---"
+          grep -n 'label = ' trunk/linux-4.4.x/arch/mips/boot/dts/ralink/b70.dts | head -12 || true
+          grep -n 'socket options' trunk/user/rc/services_ex.c || true
+          grep -E 'SMBD=|FTPD=|SFTP=' trunk/.config || true
+          ls -l trunk/romfs/usr/sbin/ 2>/dev/null | grep -iE 'smbd|vsftpd|ftpd' || true
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: B70-turbotse-musl
+          path: |
+            /opt/rt-n56u/out/*.trx
+            /tmp/build.log

@@ -74,6 +74,20 @@ jobs:
           curl -fL --retry 3 https://deb.debian.org/debian/pool/main/u/udns/udns_0.6.orig.tar.gz -o trunk/download/udns-0.6.tar.gz
           echo "696a2d0d518da985d975a65e11d166f3f57cdbd1d42376a0b85307f49601c6e8  trunk/download/udns-0.6.tar.gz" | sha256sum -c
 
+      - name: Prep toolchain SunRPC headers
+        run: |
+          cd /opt/rt-n56u
+          if [ ! -d toolchain/mipsel-linux-musl/bin ]; then
+            mkdir -p toolchain/mipsel-linux-musl
+            curl -fL --retry 3 "${TOOLCHAIN_URL:-https://github.com/TurBoTse/padavan/releases/download/toolchain/mipsel-linux-musl.tar.xz}" | tar -xJ -C toolchain/mipsel-linux-musl
+          fi
+          SR=$(ls -d toolchain/mipsel-linux-musl/*/sysroot 2>/dev/null | head -1)
+          echo "sysroot=$SR"
+          tar xjf dl/libtirpc-1.3.6.tar.bz2 -C /tmp
+          mkdir -p "$SR/usr/include/rpc"
+          cp -a /tmp/libtirpc-1.3.6/tirpc/rpc/. "$SR/usr/include/rpc/"
+          ls -l "$SR/usr/include/rpc/rpc.h"
+
       - name: Build
         run: |
           cd /opt/rt-n56u

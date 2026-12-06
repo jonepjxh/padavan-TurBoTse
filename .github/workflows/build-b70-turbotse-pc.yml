@@ -62,7 +62,18 @@ jobs:
           [ -f dl/libtirpc-1.3.6.tar.bz2 ] || curl -fL --retry 3 https://downloads.sourceforge.net/libtirpc/libtirpc-1.3.6.tar.bz2 -o dl/libtirpc-1.3.6.tar.bz2
           cp -f dl/libtirpc-1.3.6.tar.bz2 trunk/download/ 2>/dev/null || true
           echo "bbd26a8f0df5690a62a47f6aa30f797f3ef8d02560d1bc449a83066b5a1d3508  dl/libtirpc-1.3.6.tar.bz2" | sha256sum -c
-          echo '${{ inputs.plugins }}' | jq -r 'to_entries[] | "CONFIG_FIRMWARE_INCLUDE_\(.key|ascii_upcase)=\(.value)"' >> trunk/configs/templates/B70.config
+          python3 - <<'PY'
+          import io
+          p = 'trunk/user/rc/src/services_ex.c'
+          s = io.open(p, encoding='utf-8').read()
+          a = '\tfprintf(fp, "server string = %s\\n", p_computer_name);'
+          assert s.count(a) == 1, 'anchor count %d' % s.count(a)
+          x = '\n\tfprintf(fp, "passdb backend = smbpasswd:/etc/smbpasswd\\n");\n\tfprintf(fp, "max protocol = SMB2\\n");'
+          s = s.replace(a, a + x, 1)
+          io.open(p, 'w', encoding='utf-8').write(s)
+          print('SMB CONF PATCH OK')
+          PY
+          grep -n -A2 'server string = %s' trunk/user/rc/src/services_ex.c | head -6          echo '${{ inputs.plugins }}' | jq -r 'to_entries[] | "CONFIG_FIRMWARE_INCLUDE_\(.key|ascii_upcase)=\(.value)"' >> trunk/configs/templates/B70.config
           tail -12 trunk/configs/templates/B70.config
 
       - name: Pre-seed dead upstream sources

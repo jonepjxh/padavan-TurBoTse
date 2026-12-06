@@ -49,6 +49,8 @@ jobs:
           sed -i 's/^CONFIG_FIRMWARE_INCLUDE_NFSD=n/CONFIG_FIRMWARE_INCLUDE_NFSD=y/' trunk/configs/templates/B70.config
           sed -i 's/^CONFIG_FIRMWARE_INCLUDE_NFSC=n/CONFIG_FIRMWARE_INCLUDE_NFSC=y/' trunk/configs/templates/B70.config
           grep -nE 'NFSD=|NFSC=' trunk/configs/templates/B70.config
+          sed -i 's/^CONFIG_FIRMWARE_INCLUDE_NTFS_3G=.*/CONFIG_FIRMWARE_INCLUDE_NTFS_3G=y/' trunk/configs/templates/B70.config
+          grep -nE 'NTFS_3G=|ENABLE_FUSE=' trunk/configs/templates/B70.config
           sed -i 's|^\tknfsd_cv_bsd_signals=no \\|\tknfsd_cv_bsd_signals=no ac_cv_header_rpc_rpc_h=yes CPPFLAGS="-I/opt/rt-n56u/trunk/stage/include/tirpc -I/opt/rt-n56u/trunk/stage/include" TIRPC_CFLAGS="-I/opt/rt-n56u/trunk/stage/include/tirpc" TIRPC_LIBS="-L/opt/rt-n56u/trunk/stage/lib -ltirpc" \\|' trunk/user/nfs-utils/Makefile
           sed -n '/knfsd_cv_bsd_signals/,+3p' trunk/user/nfs-utils/Makefile
           if ! grep -q 'libtirpc' trunk/libs/Makefile; then
@@ -117,7 +119,7 @@ jobs:
           cd /opt/rt-n56u
           mkdir -p out
           ls -l trunk/images/ || true
-          for f in trunk/images/*.trx; do cp -v "$f" "out/B70-turbotse-pc-${BUILD_DATE}.trx"; done
+          for f in trunk/images/*.trx; do cp -v "$f" "out/B70-turbotse-pc-${BUILD_DATE}-ntfs.trx"; done
           md5sum out/*.trx 2>/dev/null || true
           echo "--- LED ---"
           grep -n 'label = ' trunk/linux-4.4.x/arch/mips/boot/dts/ralink/b70.dts | head -12 || true
@@ -128,13 +130,14 @@ jobs:
           strings trunk/romfs/usr/sbin/httpd 2>/dev/null | grep -c 'plugin/' || true
           echo "--- SMB/FTP/NFS ---"
           grep -E 'SMBD=|FTPD=|SFTP=|NFSD=|NFSC=' trunk/.config || true
-          ls -l trunk/romfs/sbin/rpc.nfsd trunk/romfs/sbin/rpc.mountd trunk/romfs/sbin/exportfs 2>/dev/null || true
+          ls -l trunk/romfs/sbin/rpc.nfsd trunk/romfs/sbin/exportfs 2>/dev/null || true
+          ls -l trunk/romfs/sbin/ntfs-3g trunk/romfs/sbin/vsftpd trunk/romfs/sbin/smbmulti 2>/dev/null || true
 
       - name: Upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: B70-turbotse-pc
+          name: B70-turbotse-pc-ntfs
           path: |
             /opt/rt-n56u/out/*.trx
             /tmp/build.log

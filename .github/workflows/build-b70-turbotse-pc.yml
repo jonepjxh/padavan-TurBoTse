@@ -135,8 +135,8 @@ jobs:
           rm -rf trunk/user/vsftpd/src
           mkdir -p trunk/user/vsftpd/src
           tar xzf /tmp/vs305.tar.gz -C trunk/user/vsftpd/src --strip-components=1
-          patch -p1 -d trunk/user/vsftpd/src < "$GITHUB_WORKSPACE/upgrade/vsftpd-3.0.5-padavan.patch"
-          grep -n 'VSFTP_VERSION' trunk/user/vsftpd/src/vsftpver.h
+          patch -p1 -f -d trunk/user/vsftpd/src < "$GITHUB_WORKSPACE/upgrade/vsftpd-3.0.5-padavan.patch"
+          grep -n 'VSF_VERSION' trunk/user/vsftpd/src/vsftpver.h; ls -l trunk/user/vsftpd/src/asus_ext.c
 
       - name: Build
         run: |

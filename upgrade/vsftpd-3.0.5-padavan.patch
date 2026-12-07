@@ -1037,25 +1037,3 @@ diff -ruN vp_a/tunables.h vp_b/tunables.h
  extern int tunable_debug_ssl;                 /* Verbose SSL logging */
  extern int tunable_require_cert;              /* SSL client cert required */
  extern int tunable_validate_cert;             /* SSL certs must be valid */
-diff -ruN vp_a/xinetd.d/vsftpd vp_b/xinetd.d/vsftpd
---- vp_a/xinetd.d/vsftpd	2026-12-07 09:29:01.544674089 +0800
-+++ vp_b/xinetd.d/vsftpd	1970-01-01 07:30:00.000000000 +0730
-@@ -1,18 +0,0 @@
--# default: on
--# description:
--#   The vsftpd FTP server serves FTP connections. It uses
--#   normal, unencrypted usernames and passwords for authentication.
--# vsftpd is designed to be secure.
--service ftp
--{
--        socket_type             = stream
--        wait                    = no
--        user                    = root
--        server                  = /usr/local/sbin/vsftpd
--#       server_args             =
--#       log_on_success          += DURATION USERID
--#       log_on_failure          += USERID
--        nice                    = 10
--        disable                 = no
--}
--

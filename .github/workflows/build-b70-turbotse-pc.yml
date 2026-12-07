@@ -156,7 +156,14 @@ jobs:
             tar xJf /tmp/iproute2-7.3.0.tar.xz -C trunk/user/iproute2
             sed -i 's/^PKG_VERSION:=5.12.0/PKG_VERSION:=7.3.0/; s#^SRC_DIR=./iproute2-5.12.0#SRC_DIR=./iproute2-7.3.0#' trunk/user/iproute2/Makefile
             # 7.x 的 configure 不是 autotools, 不认 --target/--host/--prefix= 这一串; 覆盖调用参数
-            grep -q 'CONFIGURE_CMD' trunk/user/iproute2/Makefile || printf '\nCONFIGURE_CMD = ./configure --prefix=/usr --libbpf_force off --libdir=/usr/lib\nCONFIGURE_ARGS =\n' >> trunk/user/iproute2/Makefile
+            python3 - <<'PY'
+          p='trunk/user/iproute2/Makefile'
+          s=open(p).read()
+          if 'CONFIGURE_CMD' not in s:
+              s=s.replace('$(eval $(call BuildPackage,iproute2))',
+                          'CONFIGURE_CMD = ./configure --prefix=/usr --libbpf_force off --libdir=/usr/lib\nCONFIGURE_ARGS =\n$(eval $(call BuildPackage,iproute2))')
+              open(p,'w').write(s)
+          PY
             grep -nE 'PKG_VERSION|SRC_DIR|CONFIGURE' trunk/user/iproute2/Makefile
           else
             echo "iproute2 7.3.0 download failed, keep 5.12.0"

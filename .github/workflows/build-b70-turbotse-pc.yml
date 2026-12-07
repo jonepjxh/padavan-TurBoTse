@@ -167,6 +167,10 @@ jobs:
             grep -nE 'PKG_VERSION|SRC_DIR|CONFIGURE' trunk/user/iproute2/Makefile
             # musl 的 sched.h 已声明 setns, 去掉 iproute2 自带的 static 兜底实现
             sed -i 's/^#ifndef HAVE_SETNS$/#if 0/' trunk/user/iproute2/iproute2-7.3.0/include/namespace.h
+            # 交叉环境里 configure 的 setns / name_to_handle_at 探测会误判为 no, 强制走 yes 分支
+            sed -i 's|if \$CC -I\$INCLUDE -o \$TMPDIR/setnstest \$TMPDIR/setnstest.c >/dev/null 2>&1; then|if true; then|' trunk/user/iproute2/iproute2-7.3.0/configure
+            sed -i 's|if \$CC -I\$INCLUDE -o \$TMPDIR/name_to_handle_at_test \$TMPDIR/name_to_handle_at_test.c >/dev/null 2>&1; then|if true; then|' trunk/user/iproute2/iproute2-7.3.0/configure
+            grep -c 'if true; then' trunk/user/iproute2/iproute2-7.3.0/configure
             grep -n 'HAVE_SETNS' trunk/user/iproute2/iproute2-7.3.0/include/namespace.h || true
           else
             echo "iproute2 7.3.0 download failed, keep 5.12.0"

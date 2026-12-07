@@ -1,0 +1,1061 @@
+diff -ruN vp_a/asus_ext.c vp_b/asus_ext.c
+--- vp_a/asus_ext.c	1970-01-01 07:30:00.000000000 +0730
++++ vp_b/asus_ext.c	2026-12-07 09:29:01.548674097 +0800
+@@ -0,0 +1,408 @@
++
++#include "asus_ext.h"
++#include "session.h"
++#include "ls.h"
++#include "tunables.h"
++#include "defs.h"
++#include "str.h"
++#include "sysstr.h"
++#include "sysutil.h"
++
++#include <string.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <limits.h>
++#include <pwd.h>
++#include <sys/param.h>
++#include <sys/stat.h>
++
++#include <nvram_linux.h>
++#include <disk_io_tools.h>
++#include <disk_initial.h>
++#include <disk_share.h>
++
++#define HIDE_PARTITION_FILE ".hidden"
++
++int asus_share_mode_read(void)
++{
++	return nvram_get_int("st_ftp_mode");
++}
++
++int test_if_dir_stat(const char *path)
++{
++	struct stat st;
++	return (stat(path, &st) == 0) && (S_ISDIR(st.st_mode));
++}
++
++int test_if_hidden_share(const char *share_path)
++{
++	struct stat st;
++	static char s_share_test[256];
++
++	snprintf(s_share_test, sizeof(s_share_test), "%s/%s", share_path, HIDE_PARTITION_FILE);
++
++	return (stat(s_share_test, &st) == 0) && (S_ISREG(st.st_mode));
++}
++
++int get_mount_layer(const char *basedir, char **mount_path, char **share)
++{
++	char *follow_info, *follow_info_end;
++	int layer = BASE_LAYER, len = 0;
++
++	if (!basedir)
++		return -1;
++
++	if (!strcmp(basedir, "/"))
++		return layer;
++
++	len = strlen(basedir);
++	if (len > 1)
++		layer++;
++
++	follow_info = (char *)basedir;
++	while (*follow_info != 0 && (follow_info = index(follow_info+1, '/')) != NULL)
++		++layer;
++
++	if (layer >= MOUNT_LAYER) {
++		follow_info = (char *)basedir;
++		follow_info = index(follow_info+1, '/');
++		if (follow_info == NULL)
++			len = strlen(basedir);
++		else
++			len = strlen(basedir)-strlen(follow_info);
++		*mount_path = (char *)malloc(sizeof(char)*(len+1));
++		if (*mount_path == NULL)
++			return -1;
++		strncpy(*mount_path, basedir, len);
++		(*mount_path)[len] = 0;
++	}
++
++	if (layer >= SHARE_LAYER) {
++		++follow_info;
++		follow_info_end = index(follow_info, '/');
++		if (follow_info_end == NULL)
++			len = strlen(follow_info);
++		else
++			len = strlen(follow_info)-strlen(follow_info_end);
++		*share = (char *)malloc(sizeof(char)*(len+1));
++		if (*share == NULL)
++			return -1;
++		strncpy(*share, follow_info, len);
++		(*share)[len] = 0;
++	}
++
++	return layer;
++}
++
++char* read_file_to_buffer(const char *target_file)
++{
++	FILE *fp;
++	char *buffer;
++	struct stat stat_buf;
++	int i_readed, i_chunk, i_readed_total;
++
++	memset(&stat_buf, 0, sizeof(stat_buf));
++	stat(target_file, &stat_buf);
++
++	fp = fopen(target_file, "r");
++	if (!fp)
++		return NULL;
++
++	if (stat_buf.st_size < 1 || stat_buf.st_size > 16*1024*1024) {
++		fclose(fp);
++		return NULL;
++	}
++
++	buffer = (char *)malloc(stat_buf.st_size + 1);
++	if (!buffer) {
++		fclose(fp);
++		return NULL;
++	}
++
++	i_chunk = MIN(1024, stat_buf.st_size);
++	i_readed_total = 0;
++	while ((i_readed = fread(buffer+i_readed_total, sizeof(char), i_chunk, fp)) > 0) {
++		i_readed_total += i_readed;
++		i_chunk = MIN(1024, stat_buf.st_size - i_readed_total);
++		if (i_chunk < 1)
++			break;
++	}
++
++	fclose(fp);
++
++	buffer[i_readed_total] = 0;
++
++	return buffer;
++}
++
++int get_permission_ftp(const char *account, const char *mount_path, const char *folder)
++{
++	char var_file[256], *var_info;
++	char *target, *follow_info;
++	int len, result;
++
++	if (!mount_path || !folder)
++		return -1;
++
++	snprintf(var_file, sizeof(var_file), "%s/.__%s_var.txt", mount_path, account);
++	var_info = read_file_to_buffer(var_file);
++	if (!var_info)
++		return 0;
++
++	len = strlen(folder)+strlen("*=");
++	target = (char *)malloc(len+1);
++	if (!target) {
++		free(var_info);
++		return -1;
++	}
++	sprintf(target, "*%s=", folder);
++
++	follow_info = strstr(var_info, target);
++	free(target);
++
++	if (!follow_info) {
++		free(var_info);
++		return -1;
++	}
++
++	follow_info += len;
++	if (follow_info[3] != '\n') {
++		free(var_info);
++		return -1;
++	}
++
++	result = follow_info[1]-'0';
++	free(var_info);
++
++	if (result < 0 || result > 3)
++		return -1;
++
++	return result;
++}
++
++int asus_check_permission(struct vsf_session* p_sess, int perm)
++{
++	int i_layer, i_user_right, i_result;
++	char *mount_path = NULL, *share_name = NULL;
++
++	if (!tunable_chroot_local_user)
++		return 1;
++
++	str_getcwd(&p_sess->cwd_str);
++
++	i_result = 1;
++	i_layer = get_mount_layer(str_getbuf(&p_sess->cwd_str), &mount_path, &share_name);
++
++	if (mount_path && test_if_hidden_share(mount_path)) {
++		i_result = 0;
++		goto free_and_exit;
++	}
++
++	if(i_layer < SHARE_LAYER){
++		if (perm == PERM_DELETE || perm == PERM_WRITE){
++			if (i_layer < MOUNT_LAYER || !p_sess->is_anonymous || p_sess->st_ftp_mode != 1){
++				i_result = 0;
++				goto free_and_exit;
++			}
++		}
++	}
++	else{
++		const char *account_ftp;
++		
++		if (p_sess->is_anonymous){
++			if (p_sess->st_ftp_mode == 1)
++				goto free_and_exit;
++			account_ftp = FTP_ANONYMOUS_USER;
++		}
++		else{
++			account_ftp = str_getbuf(&p_sess->user_str);
++		}
++		
++		i_user_right = get_permission_ftp(account_ftp, mount_path, share_name);
++		if (perm == PERM_DELETE){
++			if (i_user_right < 3){
++				i_result = 0;
++				goto free_and_exit;
++			}
++		}
++		else if (perm == PERM_WRITE){
++			if (i_user_right < 2){
++				i_result = 0;
++				goto free_and_exit;
++			}
++		}
++		else if (perm == PERM_READ){
++			if (i_user_right < 1 || i_user_right == 2){
++				i_result = 0;
++				goto free_and_exit;
++			}
++		}
++	}
++
++free_and_exit:
++
++	if (mount_path)
++		free(mount_path);
++	if (share_name)
++		free(share_name);
++
++	return i_result;
++}
++
++int asus_check_file_visible(struct vsf_session* p_sess, const struct mystr* p_filename_str)
++{
++	int i_layer, i_user_right, i_result;
++	char *mount_path = NULL, *share_name = NULL;
++	const char *p_filename, *p_fullpath;
++
++	if (str_isempty(p_filename_str))
++		return 0;
++
++	if (!tunable_chroot_local_user)
++		return 1;
++
++	p_filename = str_getbuf(p_filename_str);
++	if (!strcmp(p_filename, ".") || !strcmp(p_filename, ".."))
++		return 1;
++
++	str_getcwd(&p_sess->cwd_str);
++	if (!str_equal_text(&p_sess->cwd_str, "/"))
++		str_append_char(&p_sess->cwd_str, '/');
++	str_append_str(&p_sess->cwd_str, p_filename_str);
++	p_fullpath = str_getbuf(&p_sess->cwd_str);
++
++	i_result = 1;
++	i_layer = get_mount_layer(p_fullpath, &mount_path, &share_name);
++
++	if (mount_path && test_if_hidden_share(mount_path)) {
++		i_result = 0;
++		goto free_and_exit;
++	}
++
++	if(i_layer == MOUNT_LAYER){
++		if(!test_if_dir_stat(p_fullpath)){
++			i_result = 0;
++			goto free_and_exit;
++		}
++	}
++	else if(i_layer == SHARE_LAYER){
++		const char *account_ftp;
++		
++		if(test_if_System_folder(p_filename)){
++			i_result = 0;
++			goto free_and_exit;
++		}
++		
++		if(!strncmp(p_filename, ".__", 3)){
++			i_result = 0;
++			goto free_and_exit;
++		}
++		
++		if(p_sess->is_anonymous){
++			if (p_sess->st_ftp_mode == 1)
++				goto free_and_exit;
++			account_ftp = FTP_ANONYMOUS_USER;
++		}
++		else{
++			account_ftp = str_getbuf(&p_sess->user_str);
++		}
++		
++		if(!test_if_dir_stat(p_fullpath)){
++			i_result = 0;
++			goto free_and_exit;
++		}
++		
++		i_user_right = get_permission_ftp(account_ftp, mount_path, share_name);
++		if (i_user_right < 1) {
++			i_result = 0;
++			goto free_and_exit;
++		}
++	}
++
++free_and_exit:
++
++	if (mount_path)
++		free(mount_path);
++	if (share_name)
++		free(share_name);
++
++	return i_result;
++}
++
++struct passwd *asus_getpwnam(const char *name)
++{
++	static struct passwd resultbuf;
++	static char pw_name[VSFTP_USERNAME_MAX];
++	static char pw_passwd[VSFTP_PASSWORD_MAX];
++	char nvram_value[32];
++	char *tmp_user, *tmp_pass;
++	int acc_num, i;
++
++	if (strcmp(name, "root") == 0){
++		strcpy(pw_name, name);
++		strcpy(pw_passwd, "*");
++		resultbuf.pw_name = pw_name;
++		resultbuf.pw_passwd = pw_passwd;
++		resultbuf.pw_uid = 0;
++		resultbuf.pw_gid = 0;
++		resultbuf.pw_gecos = pw_name;
++		resultbuf.pw_dir = POOL_MOUNT_ROOT;
++		resultbuf.pw_shell = "/bin/false";
++		return &resultbuf;
++	}
++	else if(strcmp(name, "ftp") == 0){
++		strcpy(pw_name, name);
++		strcpy(pw_passwd, "*");
++		resultbuf.pw_name = pw_name;
++		resultbuf.pw_passwd = pw_passwd;
++		resultbuf.pw_uid = 99; // nobody
++		resultbuf.pw_gid = 99; // nogroup
++		resultbuf.pw_gecos = pw_name;
++		resultbuf.pw_dir = POOL_MOUNT_ROOT;
++		resultbuf.pw_shell = "/bin/false";
++		return &resultbuf;
++	}
++	else {
++		acc_num = nvram_get_int("acc_num");
++		if (acc_num > MAX_ACCOUNT_NUM) acc_num = MAX_ACCOUNT_NUM;
++		for(i = 0; i < acc_num; i++){
++			sprintf(nvram_value, "acc_username%d", i);
++			tmp_user = nvram_safe_get(nvram_value);
++			sprintf(nvram_value, "acc_password%d", i);
++			tmp_pass = nvram_safe_get(nvram_value);
++			if(strcmp(name, tmp_user) == 0){
++				strcpy(pw_name, name);
++				strcpy(pw_passwd, tmp_pass);
++				resultbuf.pw_name = pw_name;
++				resultbuf.pw_passwd = pw_passwd;
++				resultbuf.pw_uid = 99; // nobody
++				resultbuf.pw_gid = 99; // nogroup
++				resultbuf.pw_gecos = pw_name;
++				resultbuf.pw_dir = POOL_MOUNT_ROOT;
++				resultbuf.pw_shell = "/bin/sh";
++				return &resultbuf;
++			}
++		}
++	}
++
++	return NULL;
++}
++
++int
++asus_check_auth(struct mystr* p_user_str, const struct mystr* p_pass_str)
++{
++	const char* p_pass;
++	const struct passwd* p_pwd = asus_getpwnam(str_getbuf(p_user_str));
++	if (!p_pwd)
++	{
++		return 0;
++	}
++	p_pass = str_getbuf(p_pass_str);
++	if ( vsf_sysutil_strcmp(p_pass, "*") &&
++	    !vsf_sysutil_strcmp(p_pass, p_pwd->pw_passwd))
++	{
++		return 1;
++	}
++	return 0;
++}
++
+diff -ruN vp_a/asus_ext.h vp_b/asus_ext.h
+--- vp_a/asus_ext.h	1970-01-01 07:30:00.000000000 +0730
++++ vp_b/asus_ext.h	2026-12-07 09:29:01.548674097 +0800
+@@ -0,0 +1,20 @@
++#ifndef ASUS_EXT_H
++#define ASUS_EXT_H
++
++struct mystr;
++struct passwd;
++struct vsf_session;
++
++#define PERM_READ 1
++#define PERM_WRITE 2
++#define PERM_DELETE 3
++
++int asus_share_mode_read(void);
++int asus_check_permission(struct vsf_session* p_sess, int perm);
++int asus_check_file_visible(struct vsf_session* p_sess, const struct mystr* p_filename_str);
++int asus_check_auth(struct mystr* p_user_str, const struct mystr* p_pass_str);
++struct passwd *asus_getpwnam(const char *name);
++
++
++#endif /* ASUS_EXT_H */
++
+diff -ruN vp_a/builddefs.h vp_b/builddefs.h
+--- vp_a/builddefs.h	2026-12-07 09:29:01.538674077 +0800
++++ vp_b/builddefs.h	2026-12-07 09:29:01.548674097 +0800
+@@ -2,8 +2,8 @@
+ #define VSF_BUILDDEFS_H
+ 
+ #undef VSF_BUILD_TCPWRAPPERS
+-#define VSF_BUILD_PAM
+-#undef VSF_BUILD_SSL
++#undef VSF_BUILD_PAM
++//#undef VSF_BUILD_SSL
+ 
+ #endif /* VSF_BUILDDEFS_H */
+ 
+diff -ruN vp_a/features.c vp_b/features.c
+--- vp_a/features.c	2026-12-07 09:29:01.540674081 +0800
++++ vp_b/features.c	2026-12-07 09:29:01.549674099 +0800
+@@ -48,7 +48,10 @@
+   vsf_cmdio_write_raw(p_sess, " REST STREAM\r\n");
+   vsf_cmdio_write_raw(p_sess, " SIZE\r\n");
+   vsf_cmdio_write_raw(p_sess, " TVFS\r\n");
+-  vsf_cmdio_write_raw(p_sess, " UTF8\r\n");
++  if (tunable_utf8)
++  {
++    vsf_cmdio_write_raw(p_sess, " UTF8\r\n");
++  }
+   vsf_cmdio_write(p_sess, FTP_FEAT, "End");
+ }
+ 
+diff -ruN vp_a/ftpdataio.c vp_b/ftpdataio.c
+--- vp_a/ftpdataio.c	2026-12-07 09:29:01.540674081 +0800
++++ vp_b/ftpdataio.c	2026-12-07 09:29:01.550674101 +0800
+@@ -326,7 +326,7 @@
+   {
+     p_subdir_list = &subdir_list;
+   }
+-  vsf_ls_populate_dir_list(&dir_list, p_subdir_list, p_dir, p_base_dir_str,
++  vsf_ls_populate_dir_list(p_sess, &dir_list, p_subdir_list, p_dir, p_base_dir_str,
+                            p_option_str, p_filter_str, is_verbose);
+   if (p_subdir_list)
+   {
+diff -ruN vp_a/ls.c vp_b/ls.c
+--- vp_a/ls.c	2026-12-07 09:29:01.540674081 +0800
++++ vp_b/ls.c	2026-12-07 09:29:01.550674101 +0800
+@@ -16,13 +16,17 @@
+ #include "sysutil.h"
+ #include "tunables.h"
+ 
++/* Padavan */
++#include "asus_ext.h"
++
+ static void build_dir_line(struct mystr* p_str,
+                            const struct mystr* p_filename_str,
+                            const struct vsf_sysutil_statbuf* p_stat,
+                            long curr_time);
+ 
+ void
+-vsf_ls_populate_dir_list(struct mystr_list* p_list,
++vsf_ls_populate_dir_list(struct vsf_session* p_sess,
++                         struct mystr_list* p_list,
+                          struct mystr_list* p_subdir_list,
+                          struct vsf_sysutil_dir* p_dir,
+                          const struct mystr* p_base_dir_str,
+@@ -96,6 +100,9 @@
+     {
+       break;
+     }
++    /* Padavan */
++    if (!asus_check_file_visible(p_sess, &s_next_filename_str))
++      continue;
+     {
+       unsigned int len = str_getlen(&s_next_filename_str);
+       if (len > 0 && str_get_char_at(&s_next_filename_str, 0) == '.')
+diff -ruN vp_a/ls.h vp_b/ls.h
+--- vp_a/ls.h	2026-12-07 09:29:01.540674081 +0800
++++ vp_b/ls.h	2026-12-07 09:29:01.550674101 +0800
+@@ -3,6 +3,7 @@
+ 
+ struct mystr;
+ struct mystr_list;
++struct vsf_session;
+ struct vsf_sysutil_dir;
+ 
+ /* vsf_ls_populate_dir_list()
+@@ -19,7 +20,8 @@
+  * p_filter_str   - the filter string given to LIST/NLST - e.g. "*.mp3"
+  * is_verbose     - set to 1 for LIST, 0 for NLST
+  */
+-void vsf_ls_populate_dir_list(struct mystr_list* p_list,
++void vsf_ls_populate_dir_list(struct vsf_session* p_sess,
++                              struct mystr_list* p_list,
+                               struct mystr_list* p_subdir_list,
+                               struct vsf_sysutil_dir* p_dir,
+                               const struct mystr* p_base_dir_str,
+diff -ruN vp_a/main.c vp_b/main.c
+--- vp_a/main.c	2026-12-07 09:29:01.540674081 +0800
++++ vp_b/main.c	2026-12-07 09:29:01.550674101 +0800
+@@ -23,6 +23,8 @@
+ #include "vsftpver.h"
+ #include "ssl.h"
+ 
++#include "asus_ext.h"
++
+ /*
+  * Forward decls of helper functions
+  */
+@@ -42,7 +44,7 @@
+     /* Data connection */
+     -1, 0, -1, 0, 0, 0, 0,
+     /* Login */
+-    1, 0, INIT_MYSTR, INIT_MYSTR,
++    1, 1, 0, INIT_MYSTR, INIT_MYSTR,
+     /* Protocol state */
+     0, 1, INIT_MYSTR, 0, 0,
+     /* HTTP hacks */
+@@ -56,7 +58,7 @@
+     /* Logging */
+     -1, -1, INIT_MYSTR, 0, 0, 0, INIT_MYSTR, 0,
+     /* Buffers */
+-    INIT_MYSTR, INIT_MYSTR,
++    INIT_MYSTR, INIT_MYSTR, INIT_MYSTR,
+     /* Parent <-> child comms */
+     -1, -1,
+     /* Number of clients */
+@@ -243,6 +245,7 @@
+       tunable_chown_uploads = 0;
+     }
+   }
++  the_session.st_ftp_mode = asus_share_mode_read();
+   if (tunable_one_process_model)
+   {
+     vsf_one_process_start(&the_session);
+diff -ruN vp_a/Makefile vp_b/Makefile
+--- vp_a/Makefile	2026-12-07 09:29:01.540674081 +0800
++++ vp_b/Makefile	2026-12-07 09:29:01.550674101 +0800
+@@ -1,50 +1,29 @@
+ # Makefile for systems with GNU tools
+-CC 	=	gcc
+-INSTALL	=	install
+-IFLAGS  = -idirafter dummyinc
+-#CFLAGS = -g
+-CFLAGS	=	-O2 -fPIE -fstack-protector --param=ssp-buffer-size=4 \
+-	-Wall -W -Wshadow -Werror -Wformat-security \
+-	-D_FORTIFY_SOURCE=2 \
+-	#-pedantic -Wconversion
+-
+-LIBS	=	`./vsf_findlibs.sh`
+-LINK	=	-Wl,-s
+-LDFLAGS	=	-fPIE -pie -Wl,-z,relro -Wl,-z,now
+-
+-OBJS	=	main.o utility.o prelogin.o ftpcmdio.o postlogin.o privsock.o \
+-		tunables.o ftpdataio.o secbuf.o ls.o \
+-		postprivparent.o logging.o str.o netstr.o sysstr.o strlist.o \
+-    banner.o filestr.o parseconf.o secutil.o \
+-    ascii.o oneprocess.o twoprocess.o privops.o standalone.o hash.o \
+-    tcpwrap.o ipaddrparse.o access.o features.o readwrite.o opts.o \
+-    ssl.o sslslave.o ptracesandbox.o ftppolicy.o sysutil.o sysdeputil.o \
+-    seccompsandbox.o
+ 
++IFLAGS	 = -idirafter dummyinc
++
++CFLAGS	+= -W -Wshadow -Wformat-security -D_FORTIFY_SOURCE=2
++
++LDFLAGS	+= -ldisk -lshared
++ifeq ($(CONFIG_FIRMWARE_INCLUDE_FTPD_SSL),y)
++CFLAGS	+= -DVSF_BUILD_SSL
++LDFLAGS	+= -lssl -lcrypto
++endif
++
++OBJS	= main.o utility.o prelogin.o ftpcmdio.o postlogin.o privsock.o \
++	tunables.o ftpdataio.o secbuf.o ls.o asus_ext.o \
++	postprivparent.o logging.o str.o netstr.o sysstr.o strlist.o \
++	banner.o filestr.o parseconf.o secutil.o \
++	ascii.o oneprocess.o twoprocess.o privops.o standalone.o hash.o \
++	tcpwrap.o ipaddrparse.o access.o features.o readwrite.o opts.o \
++	ssl.o sslslave.o ptracesandbox.o ftppolicy.o sysutil.o sysdeputil.o \
++	seccompsandbox.o
+ 
+ .c.o:
+ 	$(CC) -c $*.c $(CFLAGS) $(IFLAGS)
+ 
+ vsftpd: $(OBJS) 
+-	$(CC) -o vsftpd $(OBJS) $(LINK) $(LDFLAGS) $(LIBS)
+-
+-install:
+-	if [ -x /usr/local/sbin ]; then \
+-		$(INSTALL) -m 755 vsftpd /usr/local/sbin/vsftpd; \
+-	else \
+-		$(INSTALL) -m 755 vsftpd /usr/sbin/vsftpd; fi
+-	if [ -x /usr/local/man ]; then \
+-		$(INSTALL) -m 644 vsftpd.8 /usr/local/man/man8/vsftpd.8; \
+-		$(INSTALL) -m 644 vsftpd.conf.5 /usr/local/man/man5/vsftpd.conf.5; \
+-	elif [ -x /usr/share/man ]; then \
+-		$(INSTALL) -m 644 vsftpd.8 /usr/share/man/man8/vsftpd.8; \
+-		$(INSTALL) -m 644 vsftpd.conf.5 /usr/share/man/man5/vsftpd.conf.5; \
+-	else \
+-		$(INSTALL) -m 644 vsftpd.8 /usr/man/man8/vsftpd.8; \
+-		$(INSTALL) -m 644 vsftpd.conf.5 /usr/man/man5/vsftpd.conf.5; fi
+-	if [ -x /etc/xinetd.d ]; then \
+-		$(INSTALL) -m 644 xinetd.d/vsftpd /etc/xinetd.d/vsftpd; fi
++	$(CC) -o vsftpd $(OBJS) $(LDFLAGS)
+ 
+ clean:
+ 	rm -f *.o *.swp vsftpd
+-
+diff -ruN vp_a/opts.c vp_b/opts.c
+--- vp_a/opts.c	2026-12-07 09:29:01.541674083 +0800
++++ vp_b/opts.c	2026-12-07 09:29:01.550674101 +0800
+@@ -10,12 +10,13 @@
+ #include "ftpcodes.h"
+ #include "ftpcmdio.h"
+ #include "session.h"
++#include "tunables.h"
+ 
+ void
+ handle_opts(struct vsf_session* p_sess)
+ {
+   str_upper(&p_sess->ftp_arg_str);
+-  if (str_equal_text(&p_sess->ftp_arg_str, "UTF8 ON"))
++   if (tunable_utf8 && str_equal_text(&p_sess->ftp_arg_str, "UTF8 ON"))
+   {
+     vsf_cmdio_write(p_sess, FTP_OPTSOK, "Always in UTF8 mode.");
+   }
+diff -ruN vp_a/parseconf.c vp_b/parseconf.c
+--- vp_a/parseconf.c	2026-12-07 09:29:01.541674083 +0800
++++ vp_b/parseconf.c	2026-12-07 09:29:01.550674101 +0800
+@@ -94,6 +94,7 @@
+   { "mdtm_write", &tunable_mdtm_write },
+   { "lock_upload_files", &tunable_lock_upload_files },
+   { "pasv_addr_resolve", &tunable_pasv_addr_resolve },
++  { "utf8", &tunable_utf8 },
+   { "debug_ssl", &tunable_debug_ssl },
+   { "require_cert", &tunable_require_cert },
+   { "validate_cert", &tunable_validate_cert },
+diff -ruN vp_a/postlogin.c vp_b/postlogin.c
+--- vp_a/postlogin.c	2026-12-07 09:29:01.541674083 +0800
++++ vp_b/postlogin.c	2026-12-07 09:29:01.551674103 +0800
+@@ -28,6 +28,9 @@
+ #include "vsftpver.h"
+ #include "opts.h"
+ 
++/* Padavan */
++#include "asus_ext.h"
++
+ /* Private local functions */
+ static void handle_pwd(struct vsf_session* p_sess);
+ static void handle_cwd(struct vsf_session* p_sess);
+@@ -676,6 +679,11 @@
+     vsf_cmdio_write(p_sess, FTP_NOPERM, "Permission denied.");
+     return;
+   }
++  if (!asus_check_permission(p_sess, PERM_READ))
++  {
++    vsf_cmdio_write(p_sess, FTP_NOPERM, "Permission denied.");
++    return;
++  }
+   opened_file = str_open(&p_sess->ftp_arg_str, kVSFSysStrOpenReadOnly);
+   if (vsf_sysutil_retval_is_error(opened_file))
+   {
+@@ -898,6 +906,10 @@
+       dir_allow_read = 0;
+     }
+   }
++  if (p_dir && !asus_check_permission(p_sess, PERM_READ))
++  {
++    dir_allow_read = 0;
++  }
+   if (p_dir != 0 && dir_allow_read)
+   {
+     retval = vsf_ftpdataio_transfer_dir(p_sess, use_control, p_dir,
+@@ -1045,6 +1057,11 @@
+     vsf_cmdio_write(p_sess, FTP_NOPERM, "Permission denied.");
+     return;
+   }
++  if (!asus_check_permission(p_sess, PERM_WRITE))
++  {
++    vsf_cmdio_write(p_sess, FTP_NOPERM, "Permission denied.");
++    return;
++  }
+   /* NOTE - actual file permissions will be governed by the tunable umask */
+   /* XXX - do we care about race between create and chown() of anonymous
+    * upload?
+@@ -1185,6 +1202,11 @@
+     vsf_cmdio_write(p_sess, FTP_NOPERM, "Permission denied.");
+     return;
+   }
++  if (!asus_check_permission(p_sess, PERM_WRITE))
++  {
++    vsf_cmdio_write(p_sess, FTP_NOPERM, "Permission denied.");
++    return;
++  }
+   /* NOTE! Actual permissions will be governed by the tunable umask */
+   retval = str_mkdir(&p_sess->ftp_arg_str, 0777);
+   if (retval != 0)
+@@ -1222,6 +1244,11 @@
+     vsf_cmdio_write(p_sess, FTP_NOPERM, "Permission denied.");
+     return;
+   }
++  if (!asus_check_permission(p_sess, PERM_DELETE))
++  {
++    vsf_cmdio_write(p_sess, FTP_NOPERM, "Permission denied.");
++    return;
++  }
+   retval = str_rmdir(&p_sess->ftp_arg_str);
+   if (retval != 0)
+   {
+@@ -1249,6 +1276,11 @@
+     vsf_cmdio_write(p_sess, FTP_NOPERM, "Permission denied.");
+     return;
+   }
++  if (!asus_check_permission(p_sess, PERM_DELETE))
++  {
++    vsf_cmdio_write(p_sess, FTP_NOPERM, "Permission denied.");
++    return;
++  }
+   retval = str_unlink(&p_sess->ftp_arg_str);
+   if (retval != 0)
+   {
+@@ -1293,6 +1325,11 @@
+     vsf_cmdio_write(p_sess, FTP_NOPERM, "Permission denied.");
+     return;
+   }
++  if (!asus_check_permission(p_sess, PERM_DELETE))
++  {
++    vsf_cmdio_write(p_sess, FTP_NOPERM, "Permission denied.");
++    return;
++  }
+   /* Does it exist? */
+   retval = str_stat(&p_sess->ftp_arg_str, &p_statbuf);
+   if (retval == 0)
+diff -ruN vp_a/privops.c vp_b/privops.c
+--- vp_a/privops.c	2026-12-07 09:29:01.541674083 +0800
++++ vp_b/privops.c	2026-12-07 09:29:01.551674103 +0800
+@@ -121,7 +121,7 @@
+ {
+   static struct vsf_sysutil_sockaddr* s_p_sockaddr;
+   int bind_retries = 10;
+-  unsigned short the_port;
++  unsigned short the_port = 0;
+   /* IPPORT_RESERVED */
+   unsigned short min_port = 1024;
+   unsigned short max_port = 65535;
+diff -ruN vp_a/secbuf.c vp_b/secbuf.c
+--- vp_a/secbuf.c	2026-12-07 09:29:01.542674085 +0800
++++ vp_b/secbuf.c	2026-12-07 09:29:01.552674105 +0800
+@@ -72,6 +72,7 @@
+   {
+     return;
+   }
++
+   /* Calculate the actual start of the mmap region */
+   page_offset = (unsigned long) p_mmap % page_size;
+   if (page_offset)
+@@ -83,6 +84,7 @@
+   vsf_sysutil_memprotect(p_mmap, page_size, kVSFSysUtilMapProtReadOnly);
+   /* Extract the mapping size */
+   map_size = *((unsigned int*)p_mmap);
++
+   /* Lose the mapping */
+   vsf_sysutil_memunmap(p_mmap, map_size);
+ }
+diff -ruN vp_a/secutil.c vp_b/secutil.c
+--- vp_a/secutil.c	2026-12-07 09:29:01.542674085 +0800
++++ vp_b/secutil.c	2026-12-07 09:29:01.552674105 +0800
+@@ -11,6 +11,7 @@
+ #include "sysstr.h"
+ #include "utility.h"
+ #include "sysdeputil.h"
++#include "tunables.h"
+ 
+ void
+ vsf_secutil_change_credentials(const struct mystr* p_user_str,
+@@ -135,7 +136,7 @@
+   if ((options & VSF_SECUTIL_OPTION_CHROOT) &&
+       !(options & VSF_SECUTIL_OPTION_ALLOW_WRITEABLE_ROOT))
+   {
+-    if (vsf_sysutil_write_access("/"))
++    if (!tunable_allow_writable_root && vsf_sysutil_write_access("/"))
+     {
+       die("vsftpd: refusing to run with writable root inside chroot()");
+     }
+diff -ruN vp_a/session.h vp_b/session.h
+--- vp_a/session.h	2026-12-07 09:29:01.542674085 +0800
++++ vp_b/session.h	2026-12-07 09:29:01.552674105 +0800
+@@ -35,6 +35,7 @@
+   long bw_send_start_usec;
+ 
+   /* Details of the login */
++  int st_ftp_mode;
+   int is_anonymous;
+   int is_guest;
+   struct mystr user_str;
+@@ -79,6 +80,7 @@
+   /* Buffers */
+   struct mystr ftp_cmd_str;
+   struct mystr ftp_arg_str;
++  struct mystr cwd_str;
+ 
+   /* Parent<->child comms channel */
+   int parent_fd;
+diff -ruN vp_a/ssl.c vp_b/ssl.c
+--- vp_a/ssl.c	2026-12-07 09:29:01.542674085 +0800
++++ vp_b/ssl.c	2026-12-07 09:29:01.552674105 +0800
+@@ -139,6 +139,7 @@
+     {
+       die("SSL: RNG is not seeded");
+     }
++#ifndef OPENSSL_NO_ECDH
+     {
+       EC_KEY* key = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+       if (key == NULL)
+@@ -148,6 +149,7 @@
+       SSL_CTX_set_tmp_ecdh(p_ctx, key);
+       EC_KEY_free(key);
+     }
++#endif
+     if (tunable_ssl_request_cert)
+     {
+       verify_option |= SSL_VERIFY_PEER;
+diff -ruN vp_a/sysdeputil.c vp_b/sysdeputil.c
+--- vp_a/sysdeputil.c	2026-12-07 09:29:01.543674087 +0800
++++ vp_b/sysdeputil.c	2026-12-07 09:29:01.552674105 +0800
+@@ -16,6 +16,9 @@
+ #include "tunables.h"
+ #include "builddefs.h"
+ 
++/* Padavan */
++#include "asus_ext.h"
++
+ /* For Linux, this adds nothing :-) */
+ #include "port/porting_junk.h"
+ 
+@@ -58,7 +61,9 @@
+ #define VSF_SYSDEP_HAVE_SHADOW
+ #define VSF_SYSDEP_HAVE_USERSHELL
+ #define VSF_SYSDEP_HAVE_LIBCAP
+-#define VSF_SYSDEP_HAVE_UTMPX
++#if defined(__GLIBC__) || defined(__UCLIBC__)
++  #define VSF_SYSDEP_HAVE_UTMPX
++#endif
+ 
+ #define __USE_GNU
+ #include <utmpx.h>
+@@ -242,6 +247,10 @@
+                       const struct mystr* p_pass_str,
+                       const struct mystr* p_remote_host)
+ {
++  /* Padavan */
++  (void) p_remote_host;
++  return asus_check_auth(p_user_str, p_pass_str);
++#if 0
+   const char* p_crypted;
+   const struct passwd* p_pwd = getpwnam(str_getbuf(p_user_str));
+   (void) p_remote_host;
+@@ -298,6 +307,7 @@
+     return 1;
+   }
+   return 0;
++#endif
+ }
+ 
+ #else /* VSF_SYSDEP_HAVE_PAM */
+diff -ruN vp_a/sysutil.c vp_b/sysutil.c
+--- vp_a/sysutil.c	2026-12-07 09:29:01.543674087 +0800
++++ vp_b/sysutil.c	2026-12-07 09:29:01.553674107 +0800
+@@ -17,6 +17,9 @@
+ #include "tunables.h"
+ #include "sysdeputil.h"
+ 
++/* Padavan */
++#include "asus_ext.h"
++
+ /* Activate 64-bit file support on Linux/32bit plus others */
+ #define _FILE_OFFSET_BITS 64
+ #define _LARGEFILE_SOURCE 1
+@@ -2304,7 +2307,11 @@
+ struct vsf_sysutil_user*
+ vsf_sysutil_getpwnam(const char* p_user)
+ {
++  /* Padavan */
++  return (struct vsf_sysutil_user*) asus_getpwnam(p_user);
++#if 0
+   return (struct vsf_sysutil_user*) getpwnam(p_user);
++#endif
+ }
+ 
+ const char*
+@@ -2718,11 +2725,15 @@
+ void
+ vsf_sysutil_syslog(const char* p_text, int severe)
+ {
++  char *text;
+   int prio = LOG_INFO;
+   if (severe)
+   {
+     prio = LOG_WARNING;
+   }
++  /* skip date & pid */
++  if ((text = strstr(p_text, "[pid ")) && (text = strchr(text, ']')) && (text[1] == ' '))
++    p_text = text + 2;
+   syslog(prio, "%s", p_text);
+ }
+ 
+diff -ruN vp_a/tunables.c vp_b/tunables.c
+--- vp_a/tunables.c	2026-12-07 09:29:01.543674087 +0800
++++ vp_b/tunables.c	2026-12-07 09:29:01.553674107 +0800
+@@ -17,6 +17,7 @@
+ int tunable_anon_upload_enable;
+ int tunable_anon_mkdir_write_enable;
+ int tunable_anon_other_write_enable;
++int tunable_allow_writable_root;
+ int tunable_chown_uploads;
+ int tunable_connect_from_port_20;
+ int tunable_xferlog_enable;
+@@ -75,6 +76,7 @@
+ int tunable_mdtm_write;
+ int tunable_lock_upload_files;
+ int tunable_pasv_addr_resolve;
++int tunable_utf8;
+ int tunable_debug_ssl;
+ int tunable_require_cert;
+ int tunable_validate_cert;
+@@ -161,6 +163,7 @@
+   tunable_anon_upload_enable = 0;
+   tunable_anon_mkdir_write_enable = 0;
+   tunable_anon_other_write_enable = 0;
++  tunable_allow_writable_root = 1;
+   tunable_chown_uploads = 0;
+   tunable_connect_from_port_20 = 0;
+   tunable_xferlog_enable = 0;
+@@ -182,7 +185,7 @@
+   tunable_userlist_enable = 0;
+   tunable_userlist_deny = 1;
+   tunable_use_localtime = 0;
+-  tunable_check_shell = 1;
++  tunable_check_shell = 0;
+   tunable_hide_ids = 0;
+   tunable_listen = 1;
+   tunable_port_promiscuous = 0;
+@@ -219,6 +222,7 @@
+   tunable_mdtm_write = 1;
+   tunable_lock_upload_files = 1;
+   tunable_pasv_addr_resolve = 0;
++  tunable_utf8 = 1;
+   tunable_debug_ssl = 0;
+   tunable_require_cert = 0;
+   tunable_validate_cert = 0;
+@@ -228,12 +232,12 @@
+   tunable_delete_failed_uploads = 0;
+   tunable_implicit_ssl = 0;
+   tunable_ptrace_sandbox = 0;
+-  tunable_require_ssl_reuse = 1;
++  tunable_require_ssl_reuse = 0;
+   tunable_isolate = 1;
+   tunable_isolate_network = 1;
+   tunable_ftp_enable = 1;
+   tunable_http_enable = 0;
+-  tunable_seccomp_sandbox = 1;
++  tunable_seccomp_sandbox = 0;
+   tunable_allow_writeable_chroot = 0;
+ 
+   tunable_accept_timeout = 60;
+@@ -250,10 +254,10 @@
+   tunable_local_max_rate = 0;
+   /* IPPORT_FTP */
+   tunable_listen_port = 21;
+-  tunable_max_clients = 2000;
++  tunable_max_clients = 100;
+   /* -rw-rw-rw- */
+   tunable_file_open_mode = 0666;
+-  tunable_max_per_ip = 50;
++  tunable_max_per_ip = 10;
+   tunable_trans_chunk_size = 0;
+   tunable_delay_failed_login = 1;
+   tunable_delay_successful_login = 0;
+@@ -288,7 +292,7 @@
+   install_str_setting(0, &tunable_user_sub_token);
+   install_str_setting("/etc/vsftpd.email_passwords",
+                       &tunable_email_password_file);
+-  install_str_setting("/usr/share/ssl/certs/vsftpd.pem",
++  install_str_setting("/etc/storage/ftpd/vsftpd.pem",
+                       &tunable_rsa_cert_file);
+   install_str_setting(0, &tunable_dsa_cert_file);
+   install_str_setting("ECDHE-RSA-AES256-GCM-SHA384", &tunable_ssl_ciphers);
+diff -ruN vp_a/tunables.h vp_b/tunables.h
+--- vp_a/tunables.h	2026-12-07 09:29:01.543674087 +0800
++++ vp_b/tunables.h	2026-12-07 09:29:01.553674107 +0800
+@@ -18,6 +18,7 @@
+ extern int tunable_anon_upload_enable;        /* Enable STOR for anon users */
+ extern int tunable_anon_mkdir_write_enable;   /* MKD for anon */
+ extern int tunable_anon_other_write_enable;   /* APPE DELE RMD RNFR for anon */
++extern int tunable_allow_writable_root;       /* allow writable / */
+ extern int tunable_chown_uploads;             /* chown() anon uploaded files */
+ extern int tunable_connect_from_port_20;      /* PORT connects from port 20 */
+ extern int tunable_xferlog_enable;            /* Log transfers to a file */
+@@ -76,6 +77,7 @@
+ extern int tunable_mdtm_write;                /* Allow MDTM to set timestamps */
+ extern int tunable_lock_upload_files;         /* Lock uploading files */
+ extern int tunable_pasv_addr_resolve;         /* DNS resolve pasv_addr */
++extern int tunable_utf8;                      /* Report UTF8 support */
+ extern int tunable_debug_ssl;                 /* Verbose SSL logging */
+ extern int tunable_require_cert;              /* SSL client cert required */
+ extern int tunable_validate_cert;             /* SSL certs must be valid */
+diff -ruN vp_a/xinetd.d/vsftpd vp_b/xinetd.d/vsftpd
+--- vp_a/xinetd.d/vsftpd	2026-12-07 09:29:01.544674089 +0800
++++ vp_b/xinetd.d/vsftpd	1970-01-01 07:30:00.000000000 +0730
+@@ -1,18 +0,0 @@
+-# default: on
+-# description:
+-#   The vsftpd FTP server serves FTP connections. It uses
+-#   normal, unencrypted usernames and passwords for authentication.
+-# vsftpd is designed to be secure.
+-service ftp
+-{
+-        socket_type             = stream
+-        wait                    = no
+-        user                    = root
+-        server                  = /usr/local/sbin/vsftpd
+-#       server_args             =
+-#       log_on_success          += DURATION USERID
+-#       log_on_failure          += USERID
+-        nice                    = 10
+-        disable                 = no
+-}
+-

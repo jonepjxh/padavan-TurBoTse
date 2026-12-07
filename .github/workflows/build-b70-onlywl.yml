@@ -1,0 +1,90 @@
+name: Build Padavan (only-wl HC5962)
+
+on:
+  workflow_dispatch:
+
+env:
+  TNAME: HC5962
+  TOOLCHAIN: mipsel-linux-musl
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    steps:
+      - name: Set build date
+        run: echo "BUILD_DATE=$(TZ='Asia/Shanghai' date +%Y%m%d)" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install unzip libtool-bin curl cmake gperf gawk flex bison nano xxd fakeroot \
+            cpio git python3-docutils gettext automake autopoint texinfo build-essential help2man \
+            pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev libncurses-dev libltdl-dev wget libssl-dev
+
+      - name: Clone source and toolchain
+        run: |
+          git clone --depth=1 https://github.com/only-wl/padavan-4.4 /opt/rt-n56u
+          cd /opt/rt-n56u/toolchain-mipsel
+          sh dl_toolchain.sh
+          mkdir -p /opt/images
+          ls -l /opt/rt-n56u/toolchain-mipsel
+
+      - name: Configure
+        run: |
+          cd /opt/rt-n56u/trunk
+          if [ ! -f configs/templates/$TNAME.config ]; then echo "$TNAME.config missing"; exit 1; fi
+          cp -f configs/templates/$TNAME.config .config
+          sed -i 's/CONFIG_FIRMWARE_INCLUDE_OPENSSL_EXE=n/CONFIG_FIRMWARE_INCLUDE_OPENSSL_EXE=y/g' .config
+          sed -i 's/CONFIG_FIRMWARE_INCLUDE_DNSFORWARDER=y/CONFIG_FIRMWARE_INCLUDE_DNSFORWARDER=n/g' .config
+          sed -i 's/CONFIG_FIRMWARE_INCLUDE_MENTOHUST=y/CONFIG_FIRMWARE_INCLUDE_MENTOHUST=n/g' .config
+          sed -i 's/CONFIG_FIRMWARE_INCLUDE_SCUTCLIENT=y/CONFIG_FIRMWARE_INCLUDE_SCUTCLIENT=n/g' .config
+          sed -i 's/CONFIG_FIRMWARE_INCLUDE_SRELAY=y/CONFIG_FIRMWARE_INCLUDE_SRELAY=n/g' .config
+          sed -i 's/CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS=y/CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS=n/g' .config
+          echo "CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS=y" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_XRAY=y" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_V2RAY=y" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_TROJAN=y" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_SSOBFS=y" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_ADBYBY=n" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_SMARTDNS=n" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_ADGUARDHOME=n" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_ZEROTIER=n" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_ALIDDNS=n" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_DDNSTO=n" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_WIREGUARD=n" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_ALDRIVER=y" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_MENTOHUST=n" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_SQM=y" >> .config
+          echo "CONFIG_FIRMWARE_INCLUDE_OC=n" >> .config
+          echo 'CONFIG_FIRMWARE_MT7621_OC="0x312"' >> .config
+          grep -c 'CONFIG_FIRMWARE_INCLUDE_.*=y' .config
+
+      - name: Build firmware
+        run: |
+          set -o pipefail
+          cd /opt/rt-n56u/trunk
+          sudo ./clear_tree
+          sudo ./build_firmware_modify $TNAME 0 2>&1 | tee /tmp/build.log | tail -120
+          ls -l images/ || true
+
+      - name: Dump log on failure
+        if: failure()
+        run: |
+          grep -nE 'error:|\*\*\*' /tmp/build.log | tail -60 || true
+          tail -120 /tmp/build.log || true
+
+      - name: Collect
+        run: |
+          set -o pipefail
+          mkdir -p out
+          for f in /opt/rt-n56u/trunk/images/*.trx; do cp -v "$f" "out/B70-onlywl-${BUILD_DATE}.trx"; done
+          md5sum out/*.trx
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: B70-onlywl-${{ env.BUILD_DATE }}
+          path: out/*.trx
+          if-no-files-found: error
+          retention-days: 90

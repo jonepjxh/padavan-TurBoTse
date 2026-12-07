@@ -118,11 +118,35 @@ jobs:
           ls -l trunk/user/www/n56u_ribbon_fixed/Advanced_plugincenter.asp
           grep -n 'front_led_pwr' trunk/user/shared/src/defaults.c
 
-      - name: Upgrade batch1b (vsftpd 3.0.5 only, busybox stays 1.24.2)
+      - name: Upgrade batch2 (busybox 1.36.1, vsftpd 3.0.5, xray 26.11.9, sing-box 1.14.8, smartdns 48.5)
         run: |
           set -e
           cd /opt/rt-n56u
-          grep -n 'busybox_id=' trunk/configure | head -2
+          # ---- busybox 1.36.1 ----
+          curl -fL --retry 3 https://busybox.net/downloads/busybox-1.36.1.tar.bz2 -o /tmp/bb.tar.bz2
+          rm -rf trunk/user/busybox/busybox-1.36.x
+          mkdir -p trunk/user/busybox/busybox-1.36.x
+          tar xjf /tmp/bb.tar.bz2 -C trunk/user/busybox/busybox-1.36.x --strip-components=1
+          cp -f "$GITHUB_WORKSPACE/upgrade/busybox-1.36.config" trunk/configs/boards/busybox.config
+          sed -i 's/busybox_id="1.24.x"/busybox_id="1.36.x"/' trunk/configure
+          sed -i 's/^PKG_VERSION:=1.24/PKG_VERSION:=1.36.1/; s#^SRC_DIR=./busybox-1.24.x#SRC_DIR=./busybox-1.36.x#' trunk/user/busybox/Makefile
+          grep -nE 'busybox_id=|PKG_VERSION:=1.36|SRC_DIR=./busybox' trunk/configure trunk/user/busybox/Makefile | head -4
+          # ---- vsftpd 3.0.5 ----
+          curl -fL --retry 3 https://deb.debian.org/debian/pool/main/v/vsftpd/vsftpd_3.0.5.orig.tar.gz -o /tmp/vs305.tar.gz
+          rm -rf trunk/user/vsftpd/src
+          mkdir -p trunk/user/vsftpd/src
+          tar xzf /tmp/vs305.tar.gz -C trunk/user/vsftpd/src --strip-components=1
+          patch -p1 -f -d trunk/user/vsftpd/src < "$GITHUB_WORKSPACE/upgrade/vsftpd-3.0.5-padavan.patch"
+          grep -n 'VSF_VERSION' trunk/user/vsftpd/src/vsftpver.h
+          # ---- xray 26.11.9 ----
+          sed -i 's/^PKG_VERSION:=1.8.24/PKG_VERSION:=26.11.9/; s/^PKG_HASH:=.*/PKG_HASH:=d5a47bed1b85e1cdfe3cb2f88a02e2db7144f0f8bee541d20b84fafa8fdf6c8d/' trunk/user/xray/Makefile
+          grep -nE 'PKG_VERSION|PKG_HASH' trunk/user/xray/Makefile | head -3
+          # ---- sing-box 1.14.8 ----
+          sed -i 's/^PKG_VERSION:=1.10.0/PKG_VERSION:=1.14.8/; s/^PKG_HASH:=.*/PKG_HASH:=253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2/' trunk/user/sing-box/Makefile
+          grep -nE 'PKG_VERSION|PKG_HASH' trunk/user/sing-box/Makefile | head -3
+          # ---- smartdns Release48.5 ----
+          sed -i 's/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=2cfe33407d6effb547759c97b775940f0407ff96/; s/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=/' trunk/user/smartdns/Makefile
+          grep -nE 'PKG_SOURCE_VERSION|PKG_MIRROR_HASH' trunk/user/smartdns/Makefile
           curl -fL --retry 3 https://deb.debian.org/debian/pool/main/v/vsftpd/vsftpd_3.0.5.orig.tar.gz -o /tmp/vs305.tar.gz
           rm -rf trunk/user/vsftpd/src
           mkdir -p trunk/user/vsftpd/src
@@ -150,7 +174,7 @@ jobs:
           cd /opt/rt-n56u
           mkdir -p out
           ls -l trunk/images/ || true
-          for f in trunk/images/*.trx; do cp -v "$f" "out/B70-turbotse-pc-${BUILD_DATE}-up2.trx"; done
+          for f in trunk/images/*.trx; do cp -v "$f" "out/B70-turbotse-pc-${BUILD_DATE}-up3.trx"; done
           md5sum out/*.trx 2>/dev/null || true
           echo "--- LED ---"
           grep -n 'label = ' trunk/linux-4.4.x/arch/mips/boot/dts/ralink/b70.dts | head -12 || true
@@ -168,7 +192,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: B70-turbotse-pc-up2
+          name: B70-turbotse-pc-up3
           path: |
             /opt/rt-n56u/out/*.trx
             /tmp/build.log

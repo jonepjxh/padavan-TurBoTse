@@ -1,0 +1,112 @@
+name: Build B70 base + PluginCenter (USB-ready)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-b70-pconly2.yml'
+      - 'pc-overlay2.tar.gz'
+      - 'pc_patch.py'
+
+env:
+  TOOLCHAIN: mipsel-linux-musl
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    steps:
+    - name: Checkout overlay repo
+      uses: actions/checkout@v4
+
+    - name: Build date
+      run: echo "BUILD_DATE=$(TZ='Asia/Shanghai' date +%Y%m%d)" >> $GITHUB_ENV
+
+    - name: Init environment
+      run: |
+        sudo apt-get update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get -y install unzip libtool-bin curl cmake gperf gawk flex bison nano xxd fakeroot \
+          cpio git python3-docutils gettext automake autopoint texinfo build-essential help2man \
+          pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev libncurses-dev libltdl-dev wget bc rsync libssl-dev libtirpc-dev
+
+    - name: Clone only-wl source and toolchain
+      run: |
+        set -o pipefail
+        git clone --depth=1 https://github.com/only-wl/padavan-4.4.git /opt/rt-n56u 2>&1 | tail -3
+        cd /opt/rt-n56u/toolchain-mipsel
+        sh dl_toolchain.sh > /tmp/tc.log 2>&1 || { tail -40 /tmp/tc.log; exit 1; }
+        ls /opt/rt-n56u/toolchain-mipsel/toolchain-4.4.x/bin | head -5
+
+    - name: Apply plugin-center overlay
+      run: |
+        tar -xzf pc-overlay2.tar.gz -C /opt/rt-n56u
+        cd /opt/rt-n56u
+        chmod +x trunk/user/scripts/pluginctl
+        python3 "$GITHUB_WORKSPACE/pc_patch.py"
+        grep -n 'media/\*' trunk/user/scripts/pluginctl
+        grep -c 'plugin_center' trunk/user/httpd/httpd.c
+
+    - name: Configure HC5962
+      run: |
+        cd /opt/rt-n56u/trunk
+        cp -f configs/templates/HC5962.config .config
+        sed -i 's/CONFIG_FIRMWARE_INCLUDE_OPENSSL_EXE=n/CONFIG_FIRMWARE_INCLUDE_OPENSSL_EXE=y/g' .config
+        sed -i 's/CONFIG_FIRMWARE_INCLUDE_DNSFORWARDER=y/CONFIG_FIRMWARE_INCLUDE_DNSFORWARDER=n/g' .config
+        sed -i 's/CONFIG_FIRMWARE_INCLUDE_MENTOHUST=y/CONFIG_FIRMWARE_INCLUDE_MENTOHUST=n/g' .config
+        sed -i 's/CONFIG_FIRMWARE_INCLUDE_SCUTCLIENT=y/CONFIG_FIRMWARE_INCLUDE_SCUTCLIENT=n/g' .config
+        sed -i 's/CONFIG_FIRMWARE_INCLUDE_SRELAY=y/CONFIG_FIRMWARE_INCLUDE_SRELAY=n/g' .config
+        sed -i 's/CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS=y/CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS=n/g' .config
+        echo "CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS=y" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_XRAY=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_V2RAY=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_TROJAN=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_SSOBFS=y" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_ADBYBY=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_SMARTDNS=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_ADGUARDHOME=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_ZEROTIER=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_ALIDDNS=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_DDNSTO=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_WIREGUARD=n" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_ALDRIVER=y" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_SQM=y" >> .config
+        echo "CONFIG_FIRMWARE_INCLUDE_OC=n" >> .config
+        echo 'CONFIG_FIRMWARE_MT7621_OC="0x312"' >> .config
+        grep -E 'CONFIG_FIRMWARE_INCLUDE_(SHADOWSOCKS|SSOBFS|SQM|ALDRIVER)' .config
+
+    - name: Build firmware
+      run: |
+        set -o pipefail
+        cd /opt/rt-n56u/trunk
+        sudo ./clear_tree && sudo ./build_firmware_modify HC5962 0 2>&1 | tee /tmp/build.log | tail -5
+        ls -l images/
+
+    - name: Dump log on failure
+      if: failure()
+      run: tail -120 /tmp/build.log || true
+
+    - name: Verify payload
+      run: |
+        set -e
+        cd /opt/rt-n56u/trunk
+        test -f romfs/usr/bin/pluginctl
+        test -f romfs/www/Advanced_plugincenter.asp
+        test -f romfs/www/Advanced_plugincat.asp
+        test -f romfs/www/Advanced_plugincfg.asp
+        grep -q 'media/\*' romfs/usr/bin/pluginctl
+        ls -l romfs/lib/ld-musl-mipsel.so.1
+        ls -l images/*.trx
+        md5sum images/*.trx
+
+    - name: Collect
+      run: |
+        cd /opt/rt-n56u/trunk/images
+        cp -f *.trx "$GITHUB_WORKSPACE/B70-pc-usb-${BUILD_DATE}.trx"
+        ls -l "$GITHUB_WORKSPACE"/*.trx
+
+    - name: Upload firmware
+      uses: actions/upload-artifact@v4
+      with:
+        name: B70-pc-usb-${{ env.BUILD_DATE }}
+        path: ${{ github.workspace }}/B70-pc-usb-*.trx
+        if-no-files-found: error

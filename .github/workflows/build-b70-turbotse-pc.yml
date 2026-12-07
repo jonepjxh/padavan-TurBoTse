@@ -165,6 +165,9 @@ jobs:
               open(p,'w').write(s)
           PY
             grep -nE 'PKG_VERSION|SRC_DIR|CONFIGURE' trunk/user/iproute2/Makefile
+            # musl 的 sched.h 已声明 setns, 去掉 iproute2 自带的 static 兜底实现
+            sed -i 's/^#ifndef HAVE_SETNS$/#if 0/' trunk/user/iproute2/iproute2-7.3.0/include/namespace.h
+            grep -n 'HAVE_SETNS' trunk/user/iproute2/iproute2-7.3.0/include/namespace.h || true
           else
             echo "iproute2 7.3.0 download failed, keep 5.12.0"
           fi

@@ -44,7 +44,8 @@ jobs:
         chmod +x trunk/user/scripts/pluginctl
         python3 "$GITHUB_WORKSPACE/pc_patch.py"
         grep -n 'media/\*' trunk/user/scripts/pluginctl
-        grep -c 'plugin_center' trunk/user/httpd/httpd.c
+        grep -n 'PLUGIN_URL_PREFIX' trunk/user/httpd/httpd.c | head -3
+        grep -n 'plugin_center.o' trunk/user/httpd/Makefile
 
     - name: Configure HC5962
       run: |

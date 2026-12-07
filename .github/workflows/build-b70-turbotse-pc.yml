@@ -122,10 +122,15 @@ jobs:
         run: |
           cd /opt/rt-n56u
           # ---- busybox 1.36.1 ----
-          curl -fL --retry 3 https://busybox.net/downloads/busybox-1.36.1.tar.bz2 -o /tmp/bb.tar.bz2
+          rm -f /tmp/bb.tar.bz2 /tmp/bb.tar.gz
+          curl -fL --retry 3 --connect-timeout 20 -o /tmp/bb.tar.gz https://github.com/mirror/busybox/archive/refs/tags/1_36_1.tar.gz || curl -fL --connect-timeout 20 --max-time 180 -o /tmp/bb.tar.bz2 https://busybox.net/downloads/busybox-1.36.1.tar.bz2
           rm -rf trunk/user/busybox/busybox-1.36.x
           mkdir -p trunk/user/busybox/busybox-1.36.x
-          tar xjf /tmp/bb.tar.bz2 -C trunk/user/busybox/busybox-1.36.x --strip-components=1
+          if [ -f /tmp/bb.tar.bz2 ] && [ -s /tmp/bb.tar.bz2 ]; then
+            tar xjf /tmp/bb.tar.bz2 -C trunk/user/busybox/busybox-1.36.x --strip-components=1
+          else
+            tar xzf /tmp/bb.tar.gz -C trunk/user/busybox/busybox-1.36.x --strip-components=1
+          fi
           cp -f "$GITHUB_WORKSPACE/upgrade/busybox-1.36.config" trunk/configs/boards/busybox.config
           sed -i 's/busybox_id="1.24.x"/busybox_id="1.36.x"/' trunk/configure
           sed -i 's/^PKG_VERSION:=1.24/PKG_VERSION:=1.36.1/; s#^SRC_DIR=./busybox-1.24.x#SRC_DIR=./busybox-1.36.x#' trunk/user/busybox/Makefile

@@ -155,7 +155,9 @@ jobs:
             rm -rf trunk/user/iproute2/iproute2-5.12.0
             tar xJf /tmp/iproute2-7.3.0.tar.xz -C trunk/user/iproute2
             sed -i 's/^PKG_VERSION:=5.12.0/PKG_VERSION:=7.3.0/; s#^SRC_DIR=./iproute2-5.12.0#SRC_DIR=./iproute2-7.3.0#' trunk/user/iproute2/Makefile
-            grep -nE 'PKG_VERSION|SRC_DIR' trunk/user/iproute2/Makefile
+            # 7.x 的 configure 不是 autotools, 不认 --target/--host/--prefix= 这一串; 覆盖调用参数
+            grep -q 'CONFIGURE_CMD' trunk/user/iproute2/Makefile || printf '\nCONFIGURE_CMD = ./configure --prefix=/usr --libbpf_force off --libdir=/usr/lib\nCONFIGURE_ARGS =\n' >> trunk/user/iproute2/Makefile
+            grep -nE 'PKG_VERSION|SRC_DIR|CONFIGURE' trunk/user/iproute2/Makefile
           else
             echo "iproute2 7.3.0 download failed, keep 5.12.0"
           fi
@@ -163,6 +165,7 @@ jobs:
         run: |
           cd /opt/rt-n56u
           echo "TOOLCHAIN_URL=https://github.com/TurBoTse/padavan/releases/download/toolchain/${TOOLCHAIN}.tar.xz" >> $GITHUB_ENV
+          set -o pipefail
           make B70 TOOLCHAIN=${TOOLCHAIN} 2>&1 | tee /tmp/build.log | tail -200
 
       - name: Dump logs on failure
